@@ -1,0 +1,23 @@
+@import "tailwindcss";
+
+:root {
+  --font-display: "Fraunces", Georgia, serif;
+  --font-body: "Plus Jakarta Sans", system-ui, -apple-system, sans-serif;
+}
+
+html,
+body,
+#root {
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  padding: 0;
+  overflow: hidden;
+  font-family: var(--font-body);
+  background-color: #2b1e15;
+  color: #3b2818;
+}
+
+.font-display {
+  font-family: var(--font-display);
+}

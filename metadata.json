@@ -1,0 +1,6 @@
+{
+  "name": "Vila Crochê — Estúdio Kids",
+  "description": "Estúdio de animação 3D com vila de crochê sobre mesa artesanal, 12 casas temáticas para os dinossauros amigurumi, parque central, lago com patinhos, brinquedos e palco para histórias infantis.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

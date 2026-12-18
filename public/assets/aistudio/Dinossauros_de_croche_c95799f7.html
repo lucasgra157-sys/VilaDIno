@@ -1,0 +1,529 @@
+<title>Dinossauros de crochê</title>
+<meta name="claude:search" content="Diorama 3D interativo em three.js com doze dinossauros amigurumi de crochê (tiranossauro, braquiossauro, triceratops, espinossauro, pteranodonte, estegossauro, anquilossauro, velociraptor e outros) sobre tocos de madeira e um tapete trançado. Gire a câmera e clique num dinossauro para ele pular. Crochê, artesanato, brinquedos de lã.">
+<meta name="claude:viewport-fit-sides" content="cover">
+<style>
+  /* Layout: cena 3D em tela cheia, legenda pequena sobre vidro fosco */
+  :root {
+    --bg: #2a1d14;
+    --ink: #3b2a1c;
+    --ink-soft: #6d5640;
+    --glass: rgba(255, 246, 230, 0.78);
+    --accent: #2f8f4e;
+    --font-display: "Fraunces", Georgia, serif;
+    --font-body: "Nunito", system-ui, sans-serif;
+  }
+  html, body { height: 100%; }
+  body { margin: 0; background: var(--bg); color: var(--ink); font-family: var(--font-body); overflow: hidden; }
+  #stage { position: fixed; inset: 0; display: block; width: 100%; height: 100%; cursor: grab; touch-action: none; }
+  #stage.pointer { cursor: pointer; }
+  .card {
+    position: fixed; left: max(16px, env(safe-area-inset-left, 0px)); top: calc(16px + env(safe-area-inset-top, 0px));
+    max-width: min(320px, calc(100% - 32px)); padding: 12px 16px;
+    background: var(--glass); backdrop-filter: blur(8px); -webkit-backdrop-filter: blur(8px);
+    border-radius: 14px; pointer-events: none;
+  }
+  .card h1 { margin: 0; font: 600 1.25rem/1.15 var(--font-display); text-wrap: balance; }
+  .card p { margin: 4px 0 0; font-size: 0.85rem; line-height: 1.4; color: var(--ink-soft); }
+  .tag {
+    position: fixed; left: 50%; transform: translateX(-50%); bottom: calc(18px + env(safe-area-inset-bottom, 0px));
+    padding: 8px 18px; background: var(--glass); backdrop-filter: blur(8px); -webkit-backdrop-filter: blur(8px);
+    border-radius: 999px; font-size: 0.9rem; font-weight: 700; white-space: nowrap; pointer-events: none;
+  }
+  .tag b { color: var(--accent); }
+  @media (max-width: 480px) { .tag { white-space: normal; text-align: center; width: calc(100% - 32px); box-sizing: border-box; } }
+</style>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,600&family=Nunito:wght@600;700&display=swap">
+
+<canvas id="stage" aria-label="Diorama 3D com doze dinossauros de crochê"></canvas>
+<div class="card">
+  <h1>Dinossauros de crochê</h1>
+  <p>Doze amigurumis sobre tocos de madeira. Arraste para girar, role para aproximar.</p>
+</div>
+<div class="tag" id="tag">Clique num dinossauro e ele dá um <b>pulinho</b></div>
+
+<script type="importmap">
+{ "imports": {
+  "three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js",
+  "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"
+} }
+</script>
+<script type="module">
+import * as THREE from 'three';
+import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+
+const canvas = document.getElementById('stage');
+const renderer = new THREE.WebGLRenderer({ canvas, antialias: true });
+renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.toneMappingExposure = 1.0;
+renderer.outputColorSpace = THREE.SRGBColorSpace;
+const scene = new THREE.Scene();
+const camera = new THREE.PerspectiveCamera(36, 1, 0.1, 120);
+
+/* ---------- fundo: quarto aconchegante desfocado ---------- */
+{
+  const c = document.createElement('canvas'); c.width = 768; c.height = 512;
+  const g = c.getContext('2d');
+  const grd = g.createLinearGradient(0, 0, 0, 512);
+  grd.addColorStop(0, '#3d2c1e'); grd.addColorStop(1, '#6b4a30');
+  g.fillStyle = grd; g.fillRect(0, 0, 768, 512);
+  g.filter = 'blur(14px)';
+  const blob = (x, y, rx, ry, col) => { g.fillStyle = col; g.beginPath(); g.ellipse(x, y, rx, ry, 0, 0, 7); g.fill(); };
+  blob(110, 90, 110, 90, '#3f6a35'); blob(60, 40, 70, 60, '#5a8a3c'); blob(200, 150, 60, 50, '#a98a52'); // planta e cesto
+  blob(600, 70, 150, 40, '#8a5a30'); // estante
+  [['#c0392b', 520], ['#2e86c1', 548], ['#d4ac0d', 575], ['#27ae60', 602], ['#1e8449', 628]].forEach(([col, x]) => blob(x, 60, 11, 34, col));
+  blob(700, 20, 36, 22, '#c89a5a'); // brinquedo
+  g.filter = 'blur(5px)';
+  for (let i = 0; i < 16; i++) blob(20 + Math.random() * 230, 20 + Math.random() * 190, 5 + Math.random() * 3, 5 + Math.random() * 3, 'rgba(255,214,130,0.95)'); // luzinhas
+  const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; scene.background = t;
+}
+
+/* ---------- luzes ---------- */
+scene.add(new THREE.HemisphereLight(0xfff0d8, 0x7a5a3a, 1.7));
+const sun = new THREE.DirectionalLight(0xffdca8, 3.0);
+sun.position.set(-8, 13, 9); sun.castShadow = true;
+sun.shadow.mapSize.set(4096, 4096);
+Object.assign(sun.shadow.camera, { left: -12, right: 12, top: 12, bottom: -12, near: 1, far: 40 });
+sun.shadow.bias = -0.0004; sun.shadow.normalBias = 0.03; sun.shadow.radius = 3;
+scene.add(sun);
+
+/* ---------- textura de ponto de crochê ---------- */
+const STITCH_W = 0.5, STITCHES = 6;
+const stitchCanvas = (() => {
+  const S = 256, c = document.createElement('canvas'); c.width = c.height = S;
+  const g = c.getContext('2d');
+  g.fillStyle = '#a0a0a0'; g.fillRect(0, 0, S, S);
+  const cw = S / STITCHES; g.lineCap = 'round';
+  for (let r = 0; r < STITCHES; r++) for (let i = 0; i < STITCHES; i++) {
+    const cx = (i + (r % 2 ? 0.5 : 0)) * cw + cw / 2, cy = r * cw + cw / 2;
+    for (const dx of [-S, 0, S]) for (const s of [-1, 1]) {
+      g.beginPath(); g.moveTo(cx + dx + s * cw * 0.34, cy - cw * 0.38);
+      g.quadraticCurveTo(cx + dx + s * cw * 0.14, cy + cw * 0.02, cx + dx, cy + cw * 0.38);
+      g.strokeStyle = '#5a5a5a'; g.lineWidth = cw * 0.38; g.stroke();
+      g.strokeStyle = '#dcdcdc'; g.lineWidth = cw * 0.28; g.stroke();
+      g.strokeStyle = '#ffffff'; g.lineWidth = cw * 0.1; g.stroke();
+    }
+  }
+  return c;
+})();
+const texCache = new Map();
+function stitchTex(rx, ry, srgb) {
+  const key = rx + 'x' + ry + srgb;
+  if (!texCache.has(key)) {
+    const t = new THREE.CanvasTexture(stitchCanvas);
+    t.wrapS = t.wrapT = THREE.RepeatWrapping; t.repeat.set(rx, ry);
+    t.colorSpace = srgb ? THREE.SRGBColorSpace : THREE.NoColorSpace; t.anisotropy = 8; texCache.set(key, t);
+  }
+  return texCache.get(key);
+}
+const matCache = new Map();
+function yarn(color, rx = 3, ry = 2) {
+  const key = color + '|' + rx + '|' + ry;
+  if (!matCache.has(key)) {
+    const col = new THREE.Color(color);
+    matCache.set(key, new THREE.MeshPhysicalMaterial({
+      color: col.clone().multiplyScalar(2.3), map: stitchTex(rx, ry, true), bumpMap: stitchTex(rx, ry, false), bumpScale: 3,
+      roughness: 0.95, sheen: 1, sheenRoughness: 0.5, sheenColor: col.clone().lerp(new THREE.Color(1, 1, 1), 0.45)
+    }));
+  }
+  return matCache.get(key);
+}
+const thread = new THREE.MeshStandardMaterial({ color: 0x1a1412, roughness: 0.9 });
+
+/* ---------- helpers de modelagem ---------- */
+const U = new THREE.SphereGeometry(1, 28, 20);
+const CONE = new THREE.ConeGeometry(1, 1, 14);
+const ZV = new THREE.Vector3(0, 0, 1);
+const sh = m => { m.castShadow = true; m.receiveShadow = true; return m; };
+function ell(parent, color, pos, rad, rot = [0, 0, 0]) {
+  const [rx, ry, rz] = typeof rad === 'number' ? [rad, rad, rad] : rad;
+  const rxT = Math.max(2, Math.round(2 * Math.PI * ((rx + rz) / 2) / STITCH_W)), ryT = Math.max(1, Math.round(Math.PI * ry / STITCH_W));
+  const m = sh(new THREE.Mesh(U, yarn(color, rxT, ryT)));
+  m.position.set(...pos); m.scale.set(rx, ry, rz); m.rotation.set(...rot); parent.add(m); return m;
+}
+function cone(parent, color, pos, r, h, rot = [0, 0, 0]) {
+  const m = sh(new THREE.Mesh(CONE, yarn(color, Math.max(2, Math.round(2 * Math.PI * r / STITCH_W)), Math.max(1, Math.round(h / STITCH_W)))));
+  m.position.set(...pos); m.scale.set(r, h, r); m.rotation.set(...rot); parent.add(m); return m;
+}
+/* corrente de esferas ao longo de uma curva, afinando (rabos, pescoços, cristas) */
+function chain(parent, color, pts, r0, r1, n = 28) {
+  const curve = new THREE.CatmullRomCurve3(pts.map(p => new THREE.Vector3(...p)));
+  for (let i = 0; i <= n; i++) { const t = i / n, p = curve.getPoint(t), r = r0 + (r1 - r0) * t; ell(parent, color, [p.x, p.y, p.z], r); }
+  curve.rAt = t => r0 + (r1 - r0) * t; return curve;
+}
+function bands(parent, curve, color, ts, grow = 1.06) {
+  for (const t of ts) {
+    const p = curve.getPoint(t), tg = curve.getTangent(t), r = curve.rAt(t) * grow;
+    const m = ell(parent, color, [p.x, p.y, p.z], [r, r, 0.055]); m.quaternion.setFromUnitVectors(ZV, tg);
+  }
+}
+/* mancha sobre a superfície de um elipsoide: u é direção unitária no espaço da esfera */
+function spot(parent, color, center, radii, u, sx, sy = sx, flat = 0.05) {
+  const v = new THREE.Vector3(...u).normalize();
+  const p = [center[0] + v.x * radii[0], center[1] + v.y * radii[1], center[2] + v.z * radii[2]];
+  const n = new THREE.Vector3(v.x / radii[0], v.y / radii[1], v.z / radii[2]).normalize();
+  const m = ell(parent, color, p, [sx, sy, flat]); m.quaternion.setFromUnitVectors(ZV, n); return m;
+}
+function spotAt(parent, color, pos, normal, sx, sy = sx) {
+  const m = ell(parent, color, pos, [sx, sy, 0.05]); m.quaternion.setFromUnitVectors(ZV, new THREE.Vector3(...normal).normalize()); return m;
+}
+/* rosto: olhos fechados sorrindo, bochechas rosadas */
+const EYE = new THREE.TorusGeometry(1, 0.2, 6, 16, Math.PI);
+function face(h, o) {
+  const hr = o.hr, es = o.eyeS ?? 1;
+  for (const s of [-1, 1]) {
+    const e = new THREE.Mesh(EYE, thread); e.scale.set(0.085 * es * hr / 0.5, 0.085 * es * hr / 0.5, 0.085 * es * hr / 0.5);
+    e.position.set(s * (o.ex ?? 0.8 * hr), o.ey ?? 0.2 * hr, o.ez ?? 0.55 * hr); e.rotation.y = s * (o.eyeRot ?? 1.0); h.add(e);
+    ell(h, '#f4a0b4', [s * (o.cx ?? 0.82 * hr), o.cy ?? -0.2 * hr, o.cz ?? 0.5 * hr], [0.11 * hr / 0.5, 0.09 * hr / 0.5, 0.03], [0, s * (o.eyeRot ?? 1.0) * 0.9, 0]);
+  }
+  const sm = new THREE.Mesh(EYE, thread); const ms = 0.1 * hr / 0.5 * (o.mw ?? 1);
+  sm.scale.set(ms, ms * 0.8, ms); sm.rotation.z = Math.PI; sm.position.set(0, o.my ?? -0.3 * hr, o.mz ?? 0.95 * hr); h.add(sm);
+}
+function teeth(h, y, z, n = 4, w = 0.3) {
+  for (let i = 0; i < n; i++) { const x = (i - (n - 1) / 2) * (w * 2 / n); cone(h, '#fbf6ea', [x, y, z - Math.abs(x) * 0.5], 0.04, 0.11, [Math.PI, 0, 0]); }
+}
+
+/* ---------- registro dos dinossauros ---------- */
+const dinos = [];
+function makeDino(name, x, z, rotY, y = 0, scale = 1) {
+  const g = new THREE.Group(); g.position.set(x, y, z); g.rotation.y = rotY; g.scale.setScalar(scale); scene.add(g);
+  const d = { name, g, x, z, y, rotY, phase: Math.random() * 6, excite: 0, head: null, tails: [], necks: [], wings: [] };
+  dinos.push(d); return d;
+}
+function tailPivot(d, pos) { const p = new THREE.Group(); p.position.set(...pos); d.g.add(p); d.tails.push(p); return p; }
+
+/* bípede: corpo em pé, cabeça grande, perninhas e bracinhos */
+function biped(d, o) {
+  const g = d.g, c = o.color, bel = o.belly, [bx, by, bz] = o.body || [0.55, 0.72, 0.52], hr = o.hr || 0.5;
+  ell(g, c, [0, 1.05, 0], [bx, by, bz]);
+  ell(g, bel, [0, 1.0, bz * 0.55], [bx * 0.68, by * 0.85, bz * 0.62]);
+  for (const s of [-1, 1]) {
+    ell(g, c, [s * 0.36, 0.5, 0], [0.25, 0.42, 0.29]);
+    ell(g, o.feet || c, [s * 0.36, 0.1, 0.14], [0.25, 0.11, 0.37]);
+    for (let i = -1; i <= 1; i++) ell(g, o.toe || bel, [s * 0.36 + i * 0.12, 0.1, 0.5 - Math.abs(i) * 0.03], [0.065, 0.06, 0.09]);
+    const al = o.armL || 0.3;
+    ell(g, c, [s * (bx + 0.02), 1.15, 0.3], [0.12, 0.12, al], [0.55, s * 0.18, 0]);
+    for (let i = -1; i <= 1; i += 2) cone(g, '#fbf6ea', [s * (bx + 0.05) + i * 0.05, 1.0, 0.3 + al * 0.9], 0.025, 0.08, [Math.PI / 2 + 0.5, 0, 0]);
+  }
+  const h = new THREE.Group(); h.position.set(0, o.hy ?? 1.88, o.hz ?? 0.22); g.add(h); d.head = h;
+  ell(h, c, [0, 0, 0], [hr, hr * 0.95, hr]);
+  const sw = o.sw ?? 0.34, shh = o.sh ?? 0.28, sl = o.sl ?? 0.45;
+  ell(h, c, [0, -0.1, hr * 0.95 - 0.02 + sl * 0.2], [sw, shh, sl]);
+  ell(h, bel, [0, -0.24, hr * 0.9 + sl * 0.12], [sw * 0.85, 0.13, sl * 0.85]);
+  face(h, { hr, my: -0.17, mz: hr * 0.95 + sl * 0.62, ...(o.face || {}) });
+  const tp = tailPivot(d, [0, 0.8, -bz * 0.6]);
+  const tl = o.tailLen ?? 1.5;
+  const curve = chain(tp, c, [[0, 0, 0], [0.05, -0.1, -tl * 0.35], [-0.08, -0.35, -tl * 0.7], [0.12, -0.52, -tl]], o.tailR ?? 0.4, 0.08);
+  d.tailCurve = curve; d.tailPivotObj = tp;
+  return { h, curve, tp, bx, by, bz, hr };
+}
+/* quadrúpede: corpo baixo, quatro perninhas */
+function quad(d, o) {
+  const g = d.g, c = o.color, bel = o.belly, [bx, by, bz] = o.body, y0 = o.y0 ?? 0.8;
+  ell(g, c, [0, y0, 0], [bx, by, bz]);
+  ell(g, bel, [0, y0 - by * 0.45, bz * 0.12], [bx * 0.78, by * 0.62, bz * 0.8]);
+  for (const s of [-1, 1]) for (const zf of [0.52, -0.5]) {
+    ell(g, o.legC || c, [s * bx * 0.74, 0.34, zf * bz], [0.25, 0.36, 0.27]);
+    ell(g, o.feet || bel, [s * bx * 0.74, 0.08, zf * bz + 0.1], [0.26, 0.1, 0.33]);
+    for (let i = -1; i <= 1; i++) ell(g, o.toe || bel, [s * bx * 0.74 + i * 0.1, 0.08, zf * bz + 0.43], [0.06, 0.055, 0.07]);
+  }
+  const tp = tailPivot(d, [0, y0 - 0.05, -bz * 0.8]);
+  const tl = o.tailLen ?? 1.5;
+  const curve = chain(tp, c, [[0, 0, 0], [0.04, -0.06, -tl * 0.4], [-0.1, -0.2, -tl * 0.75], [0.1, -0.3, -tl]], o.tailR ?? 0.38, 0.08);
+  d.tailCurve = curve; d.tailPivotObj = tp;
+  return { curve, tp, y0, bx, by, bz };
+}
+function headAt(d, pos) { const h = new THREE.Group(); h.position.set(...pos); d.g.add(h); d.head = h; return h; }
+function plateRow(parent, n, fn) { for (let i = 0; i < n; i++) fn(i / (n - 1), i); }
+
+/* 1. Tiranossauro */
+{
+  const d = makeDino('Tiranossauro', -6.9, -2.9, 0.9, 0, 1.2);
+  const b = biped(d, { color: '#5aa83a', belly: '#efe2c0', hr: 0.52, sw: 0.36, sh: 0.3, sl: 0.46, tailLen: 1.7 });
+  teeth(b.h, -0.2, 0.52 + 0.46 * 0.9, 5, 0.3);
+  for (let i = 0; i < 5; i++) spot(d.g, '#2f7a2e', [0, 1.05, 0], [0.55, 0.72, 0.52], [0, 0.35 + i * 0.12, -0.9 + i * 0.02], 0.26 - i * 0.015, 0.06);
+  bands(b.tp, b.curve, '#2f7a2e', [0.12, 0.3, 0.48, 0.66, 0.82]);
+  for (let i = 0; i < 4; i++) spot(b.h, '#2f7a2e', [0, 0, 0], [0.52, 0.5, 0.52], [0, 0.7 - i * 0.04, -0.35 - i * 0.15], 0.1, 0.05);
+}
+/* 2. Braquiossauro (pescoço longo azul) */
+{
+  const d = makeDino('Braquiossauro', -1.9, -3.4, 0.35, 0, 1.0);
+  const b = quad(d, { color: '#3c8fd0', belly: '#f1e6c6', body: [0.7, 0.62, 0.95], y0: 0.9, tailLen: 2.2, tailR: 0.44 });
+  const neckG = new THREE.Group(); d.g.add(neckG); d.necks.push(neckG);
+  const npts = [[0, 1.0, 0.7], [0, 1.7, 1.05], [0, 2.5, 1.15], [0, 3.2, 1.25]];
+  const nc = chain(neckG, '#3c8fd0', npts, 0.46, 0.3, 30);
+  chain(neckG, '#f1e6c6', npts.map(p => [p[0], p[1] - 0.05, p[2] + 0.26]), 0.24, 0.17, 26);
+  const h = new THREE.Group(); h.position.set(0, 3.38, 1.38); neckG.add(h); d.head = h;
+  ell(h, '#3c8fd0', [0, 0, 0], 0.46); ell(h, '#3c8fd0', [0, -0.1, 0.4], [0.3, 0.24, 0.36]);
+  face(h, { hr: 0.46, my: -0.2, mz: 0.7 });
+  for (const t of [0.15, 0.4, 0.65, 0.85]) { const p = nc.getPoint(t), r = nc.rAt(t); for (const s of [-1, 1]) spotAt(neckG, '#2b5fb0', [p.x + s * r * 0.95, p.y, p.z], [s, 0, 0], 0.14 + (1 - t) * 0.04, 0.14); }
+  for (const s of [-1, 1]) for (const [y, z, r] of [[0.2, 0.3, 0.22], [-0.2, -0.2, 0.2], [0.35, -0.45, 0.16]]) spotAt(d.g, '#2b5fb0', [s * 0.7, 0.9 + y, z], [s, 0, 0], r);
+  bands(b.tp, b.curve, '#2b5fb0', [0.2, 0.45, 0.7]);
+}
+/* triceratops genérico (roxo e azul) */
+function ceratops(d, o) {
+  const b = quad(d, { color: o.color, belly: o.belly, body: [0.66, 0.58, 0.95], y0: 0.78, tailLen: 1.4, feet: o.feet });
+  const h = headAt(d, [0, 0.88, 1.0]); const hr = 0.5;
+  ell(h, o.color, [0, 0, 0], hr);
+  ell(h, o.beak, [0, -0.12, 0.5], [0.22, 0.2, 0.3]);
+  ell(h, o.color, [0, 0.38, -0.3], [o.fw, o.fh, 0.17], [-0.3, 0, 0]);
+  ell(h, o.frillRim, [0, 0.36, -0.4], [o.fw + 0.1, o.fh + 0.1, 0.13], [-0.3, 0, 0]);
+  ell(h, o.frill, [0, 0.38, -0.33], [o.fw - 0.12, o.fh - 0.1, 0.18], [-0.3, 0, 0]);
+  const n = o.spikes ? 7 : 11;
+  for (let i = 0; i < n; i++) {
+    const a = -1.25 + (2.5 * i) / (n - 1), px = Math.sin(a) * (o.fw + 0.05), py = 0.4 + Math.cos(a) * (o.fh + 0.05) - 0.03;
+    if (o.spikes) cone(h, o.rimCol, [px, py, -0.48], 0.1, 0.34, [-0.3, 0, -Math.sin(a) * 1.0]);
+    else ell(h, o.rimCol, [px, py, -0.42], 0.11);
+  }
+  cone(h, o.horn, [0, 0.14, 0.78], 0.09, o.noseH ?? 0.28, [Math.PI / 2 - 0.5, 0, 0]);
+  for (const s of [-1, 1]) {
+    cone(h, o.horn, [s * 0.26, 0.48, 0.4], 0.075, o.browH ?? 0.38, [Math.PI / 2 - 0.9, 0, -s * 0.15]);
+  }
+  face(h, { hr, mz: 0.7, my: -0.3, ex: 0.4, ey: 0.14, ez: 0.4, eyeRot: 0.9 });
+  for (const sp of o.spots) spot(d.g, o.spotCol, [0, 0.78, 0], [0.66, 0.58, 0.95], sp.u, sp.s);
+  spot(h, o.spotCol, [0, 0.38, -0.3], [o.fw - 0.15, o.fh - 0.12, 0.2], [-0.3, 0.2, 0.9], 0.11);
+  spot(h, o.spotCol, [0, 0.38, -0.3], [o.fw - 0.15, o.fh - 0.12, 0.2], [0.4, -0.2, 0.9], 0.09);
+  spot(h, o.spotCol, [0, 0.38, -0.3], [o.fw - 0.15, o.fh - 0.12, 0.2], [0.2, 0.4, 0.9], 0.08);
+  return b;
+}
+/* 3. Triceratops roxo */
+{
+  const d = makeDino('Triceratops', 1.6, -3.3, -0.35, 0.95, 1.0);
+  ceratops(d, { color: '#7a4ab5', belly: '#efe4c8', beak: '#f1e4c4', horn: '#f1e4c4', frill: '#8e5cc8', frillRim: '#efe4c8', rimCol: '#efe4c8', fw: 0.9, fh: 0.82, spotCol: '#e87bb0', feet: '#efe4c8',
+    spots: [{ u: [1, 0.4, 0.3], s: 0.14 }, { u: [1, 0.1, -0.3], s: 0.16 }, { u: [-1, 0.4, 0.2], s: 0.15 }, { u: [-1, 0.1, -0.4], s: 0.13 }, { u: [0.3, 1, -0.2], s: 0.15 }, { u: [-0.4, 1, 0.3], s: 0.12 }] });
+}
+/* 4. Espinossauro */
+{
+  const d = makeDino('Espinossauro', 4.7, -3.3, -1.0, 0.95, 1.0);
+  const b = biped(d, { color: '#f08a2a', belly: '#f3e0b8', hr: 0.5, sw: 0.3, sh: 0.26, sl: 0.55, tailLen: 1.7 });
+  const sail = new THREE.Group(); sail.position.set(0, 0, 0); d.g.add(sail);
+  ell(sail, '#f4b53c', [0, 1.88, -0.32], [0.08, 0.76, 0.84]);
+  ell(sail, '#d63c2a', [0, 1.85, -0.26], [0.11, 0.7, 0.78]);
+  for (let i = 0; i < 7; i++) { const f = -0.95 + (1.9 * i) / 6, a = f * 0.62; ell(sail, '#f2a32e', [0, 1.4 + Math.cos(a) * 0.5, -0.26 + Math.sin(a) * 0.5 * -1], [0.13, 0.5, 0.045], [-a * 1, 0, 0]); }
+  for (let i = 0; i < 4; i++) spot(d.g, '#f2a32e', [0, 1.0, 0], [0.55, 0.72, 0.52], [0, 0.5 - i * 0.28, 0.95], 0.3, 0.05);
+  bands(b.tp, b.curve, '#d9741c', [0.2, 0.4, 0.6, 0.8]);
+}
+/* 5. Pteranodonte */
+{
+  const d = makeDino('Pteranodonte', -4.9, -0.7, 0.55, 0.8, 1.0);
+  const b = biped(d, { color: '#f2b828', belly: '#f6e7b8', hr: 0.44, body: [0.42, 0.62, 0.42], sw: 0.14, sh: 0.12, sl: 0.62, hy: 1.8, hz: 0.18, tailLen: 0.8, tailR: 0.25, feet: '#f2b828', toe: '#f6e7b8' });
+  ell(b.h, '#f2b828', [0, 0.2, -0.55], [0.13, 0.15, 0.75], [-0.35, 0, 0]);
+  ell(b.h, '#f2b828', [0, 0.28, -0.3], [0.2, 0.3, 0.4], [-0.3, 0, 0]);
+  const shape = new THREE.Shape(); shape.moveTo(0, 0.5); shape.lineTo(1.9, 1.0); shape.quadraticCurveTo(1.7, 0.25, 1.3, 0.2); shape.quadraticCurveTo(1.05, -0.35, 0.65, -0.05); shape.quadraticCurveTo(0.4, -0.4, 0, -0.25); shape.closePath();
+  const wg = new THREE.ExtrudeGeometry(shape, { depth: 0.12, bevelEnabled: true, bevelThickness: 0.05, bevelSize: 0.05, bevelSegments: 2 });
+  const wmat = yarn('#f1dcab', 1.6, 1.6);
+  for (const s of [-1, 1]) {
+    const piv = new THREE.Group(); piv.position.set(s * 0.4, 1.3, -0.05); piv.rotation.y = s * -0.3; piv.rotation.z = s * 0.28; piv.scale.setScalar(0.78); d.g.add(piv);
+    const w = sh(new THREE.Mesh(wg, wmat)); w.scale.x = s; w.position.z = -0.06; piv.add(w);
+    const rib = new THREE.CatmullRomCurve3([new THREE.Vector3(0, 0.5, 0), new THREE.Vector3(0.9, 0.74, 0.04), new THREE.Vector3(1.9, 1.0, 0.04)]);
+    for (let i = 0; i <= 10; i++) { const p = rib.getPoint(i / 10); ell(piv, '#f2b828', [s * p.x, p.y, 0.04], 0.07); }
+    for (const [x, y] of [[1.3, 0.2], [0.65, -0.05]]) for (let i = 0; i <= 6; i++) ell(piv, '#f2b828', [s * (0.1 + (x - 0.1) * i / 6), 0.5 + (y - 0.5) * i / 6, 0.04], 0.055);
+    d.wings.push({ g: piv, s, base: s * 0.28 });
+  }
+  for (let i = 0; i < 3; i++) spot(d.g, '#f6e7b8', [0, 1.05, 0], [0.42, 0.62, 0.42], [0, 0.2 - i * 0.2, 0.95], 0.2, 0.05);
+}
+/* 6. Estegossauro */
+{
+  const d = makeDino('Estegossauro', -1.7, -0.7, 0.25, 0.8, 1.0);
+  const b = quad(d, { color: '#7ab648', belly: '#f2e6b8', body: [0.62, 0.52, 1.05], y0: 0.75, tailLen: 1.5, tailR: 0.36 });
+  const h = headAt(d, [0, 0.7, 1.12]); ell(h, '#7ab648', [0, 0, 0], 0.45); ell(h, '#7ab648', [0, -0.1, 0.38], [0.26, 0.23, 0.33]);
+  face(h, { hr: 0.45, my: -0.18, mz: 0.68 });
+  plateRow(d.g, 7, (f, i) => {
+    const z = 0.7 - f * 1.5, s = 0.3 + Math.sin(f * Math.PI) * 0.18, y = 0.75 + 0.52 * Math.sqrt(Math.max(0.05, 1 - (z / 1.05) ** 2)) - 0.04;
+    const rot = [0.35, 0, (i % 2 ? 1 : -1) * 0.14];
+    ell(d.g, '#f6c13a', [0, y + s * 0.65, z - 0.03], [0.07, s + 0.05, s * 0.85 + 0.05], rot);
+    ell(d.g, '#f28a2a', [0, y + s * 0.65, z], [0.1, s, s * 0.85], rot);
+  });
+  for (const [x, y, z, rx] of [[0.2, 0.05, -0.25, 0.7], [-0.2, 0.05, -0.25, 0.7]]) for (let i = 0; i < 2; i++) cone(b.tp, '#f6ecd0', [x * (i + 0.6), -0.15 + y, -1.45 - i * 0.07], 0.07, 0.34, [-Math.PI / 2 - 0.4, 0, (x > 0 ? -1 : 1) * 0.5]);
+  for (const s of [-1, 1]) for (const [y, z, r] of [[0.22, 0.4, 0.16], [0.18, -0.3, 0.15], [-0.05, 0.05, 0.13]]) spotAt(d.g, '#efe6a8', [s * 0.62, 0.75 + y, z], [s, 0, 0], r);
+}
+/* 7. Anquilossauro */
+{
+  const d = makeDino('Anquilossauro', 1.7, -0.7, -0.3, 0.8, 1.0);
+  const b = quad(d, { color: '#8b5a3a', belly: '#efdcb4', body: [0.76, 0.5, 1.0], y0: 0.62, tailLen: 1.5, tailR: 0.34, legC: '#8b5a3a', feet: '#efdcb4' });
+  const h = headAt(d, [0, 0.62, 1.1]); ell(h, '#8b5a3a', [0, 0, 0], 0.46); ell(h, '#8b5a3a', [0, -0.1, 0.36], [0.28, 0.24, 0.3]);
+  for (const s of [-1, 1]) ell(h, '#ecd9ac', [s * 0.26, 0.38, 0.0], 0.11); ell(h, '#ecd9ac', [0, 0.46, 0.05], 0.1);
+  face(h, { hr: 0.46, my: -0.18, mz: 0.62 });
+  for (let r = 0; r < 5; r++) for (let j = -2; j <= 2; j++) {
+    const u = -0.72 + r * 0.36, th = j * 0.36, f = Math.sqrt(1 - u * u);
+    ell(d.g, (r + j) % 2 ? '#ecd9ac' : '#c89a6a', [0.76 * f * Math.sin(th), 0.62 + 0.5 * f * Math.cos(th) + 0.02, 1.0 * u], [0.16 - Math.abs(j) * 0.015, 0.12, 0.16 - Math.abs(j) * 0.015]);
+  }
+  const tc = b.curve.getPoint(1);
+  ell(b.tp, '#ecd9ac', [tc.x, tc.y - 0.02, tc.z - 0.2], 0.4);
+  for (let i = 0; i < 6; i++) { const a = i * 1.05; ell(b.tp, '#c89a6a', [tc.x + Math.cos(a) * 0.32, tc.y + Math.sin(a) * 0.3, tc.z - 0.22], 0.11); }
+}
+/* 8. Velociraptor */
+{
+  const d = makeDino('Velociraptor', 5.0, -0.7, -0.7, 0.8, 1.0);
+  const b = biped(d, { color: '#2e5fc8', belly: '#f1f1ee', hr: 0.46, body: [0.46, 0.7, 0.42], sw: 0.24, sh: 0.2, sl: 0.58, tailLen: 1.9, tailR: 0.3, armL: 0.42, feet: '#2e5fc8', toe: '#f1f1ee' });
+  for (let i = 0; i < 5; i++) spot(d.g, '#f1f1ee', [0, 1.05, 0], [0.46, 0.7, 0.42], [0, 0.55 - i * 0.2, -0.95], 0.2, 0.05);
+  bands(b.tp, b.curve, '#f1f1ee', [0.12, 0.28, 0.44, 0.6, 0.76, 0.9]);
+  for (let i = 0; i < 3; i++) spot(b.h, '#f1f1ee', [0, 0, 0], [0.46, 0.44, 0.46], [0, 0.8 - i * 0.04, -0.2 - i * 0.2], 0.09, 0.05);
+}
+/* 9. Parassaurolofo (rosa) */
+{
+  const d = makeDino('Parassaurolofo', -5.0, 2.4, 0.9, 0, 1.0);
+  const b = quad(d, { color: '#e56a9c', belly: '#f3e0c8', body: [0.6, 0.55, 0.9], y0: 0.82, tailLen: 1.7 });
+  const h = headAt(d, [0, 1.35, 0.95]); ell(h, '#e56a9c', [0, 0, 0], 0.5); ell(h, '#e56a9c', [0, -0.12, 0.42], [0.3, 0.22, 0.38]);
+  chain(d.g, '#e56a9c', [[0, 1.0, 0.55], [0, 1.2, 0.75]], 0.4, 0.38, 5);
+  const crest = chain(h, '#e56a9c', [[0, 0.3, -0.05], [0, 0.5, -0.5], [0, 0.55, -1.0], [0, 0.35, -1.45]], 0.2, 0.11, 26);
+  chain(h, '#f3a0c4', [[0, 0.45, -0.5], [0, 0.7, -0.9], [0, 0.68, -1.2]], 0.07, 0.06, 10);
+  face(h, { hr: 0.5, my: -0.2, mz: 0.72 });
+  for (const s of [-1, 1]) for (const [y, z, r] of [[0.25, 0.35, 0.15], [0.2, -0.2, 0.17], [-0.1, 0.0, 0.13]]) spotAt(d.g, '#c43f7e', [s * 0.6, 0.82 + y, z], [s, 0, 0], r);
+  for (let i = 0; i < 3; i++) spot(d.g, '#c43f7e', [0, 0.82, 0], [0.6, 0.55, 0.9], [0, 1, -0.5 + i * 0.5], 0.16);
+  bands(b.tp, b.curve, '#c43f7e', [0.2, 0.4, 0.6]);
+}
+/* 10. Estiracossauro azul */
+{
+  const d = makeDino('Estiracossauro', -1.8, 2.4, 0.3, 0, 1.0);
+  ceratops(d, { color: '#4a98d2', belly: '#f1e6c6', beak: '#f1e6c6', horn: '#f6edd4', frill: '#7cc2ec', frillRim: '#f1e6c6', rimCol: '#f6edd4', fw: 0.72, fh: 0.66, spotCol: '#2fb0aa', spikes: true, noseH: 0.4, browH: 0.22, feet: '#f1e6c6',
+    spots: [{ u: [1, 0.4, 0.3], s: 0.17 }, { u: [1, 0.1, -0.35], s: 0.2 }, { u: [-1, 0.45, 0.2], s: 0.16 }, { u: [-1, 0, -0.4], s: 0.15 }, { u: [0.3, 1, 0], s: 0.18 }, { u: [-0.4, 1, -0.4], s: 0.14 }] });
+}
+/* 11. Carnotauro vermelho */
+{
+  const d = makeDino('Carnotauro', 1.8, 2.4, -0.3, 0, 1.0);
+  const b = biped(d, { color: '#c03232', belly: '#efe0c0', hr: 0.52, body: [0.56, 0.66, 0.52], sw: 0.36, sh: 0.3, sl: 0.36, tailLen: 1.5, armL: 0.26, feet: '#a02828', toe: '#efe0c0', face: { mw: 1.1 } });
+  for (const s of [-1, 1]) cone(b.h, '#f1e4c4', [s * 0.22, 0.48, 0.18], 0.07, 0.25, [0.1, 0, -s * 0.35]);
+  for (let i = 0; i < 4; i++) spot(d.g, '#f1e4c4', [0, 1.05, 0], [0.56, 0.66, 0.52], [0, 0.55 - i * 0.22, 0.95], 0.32 - i * 0.02, 0.05);
+  for (let i = 0; i < 4; i++) spot(d.g, '#f1e4c4', [0, 1.05, 0], [0.56, 0.66, 0.52], [0, 0.55 - i * 0.2, -0.95], 0.26, 0.05);
+  bands(b.tp, b.curve, '#f1e4c4', [0.2, 0.4, 0.6, 0.8]);
+}
+/* 12. Plesiossauro verde-água */
+{
+  const d = makeDino('Plesiossauro', 5.0, 2.4, -1.15, 0, 1.0);
+  const b = quad(d, { color: '#25a99c', belly: '#f1e6c8', body: [0.66, 0.42, 1.0], y0: 0.5, tailLen: 1.2, tailR: 0.3, legC: '#25a99c' });
+  d.g.children.forEach(ch => { if (ch.isMesh && ch.position.y < 0.45 && ch !== undefined && Math.abs(ch.position.x) > 0.3) ch.visible = false; });
+  const neckG = new THREE.Group(); d.g.add(neckG); d.necks.push(neckG);
+  chain(neckG, '#25a99c', [[0, 0.65, 0.75], [0, 1.1, 1.15], [0.1, 1.7, 1.3], [0.15, 2.3, 1.15]], 0.34, 0.26, 30);
+  const h = new THREE.Group(); h.position.set(0.15, 2.45, 1.3); neckG.add(h); d.head = h;
+  ell(h, '#25a99c', [0, 0, 0], 0.45); ell(h, '#25a99c', [0, -0.1, 0.4], [0.28, 0.22, 0.34]);
+  face(h, { hr: 0.45, my: -0.18, mz: 0.68 });
+  for (const s of [-1, 1]) {
+    ell(d.g, '#1a8c83', [s * 0.86, 0.3, 0.55], [0.55, 0.09, 0.26], [0, s * 0.5, s * -0.12]);
+    ell(d.g, '#1a8c83', [s * 0.8, 0.28, -0.55], [0.5, 0.09, 0.24], [0, s * -0.5, s * -0.1]);
+    for (const [y, z, r] of [[0.22, 0.3, 0.15], [0.2, -0.3, 0.14]]) spotAt(d.g, '#f1e6c8', [s * 0.66, 0.5 + y, z], [s, 0.3, 0], r);
+  }
+  for (let i = 0; i < 4; i++) spot(d.g, '#f1e6c8', [0, 0.5, 0], [0.66, 0.42, 1.0], [0.3 * (i % 2 ? -1 : 1), 1, -0.5 + i * 0.35], 0.14);
+}
+
+/* ---------- cenário ---------- */
+function barkTex() {
+  const c = document.createElement('canvas'); c.width = 256; c.height = 128; const g = c.getContext('2d');
+  g.fillStyle = '#7a5434'; g.fillRect(0, 0, 256, 128);
+  for (let i = 0; i < 90; i++) { g.strokeStyle = `rgba(${40 + Math.random() * 40},25,10,${0.2 + Math.random() * 0.3})`; g.lineWidth = 1 + Math.random() * 3; const x = Math.random() * 256; g.beginPath(); g.moveTo(x, 0); g.lineTo(x + Math.random() * 10 - 5, 128); g.stroke(); }
+  const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; t.wrapS = THREE.RepeatWrapping; t.repeat.set(3, 1); return t;
+}
+function ringTex() {
+  const c = document.createElement('canvas'); c.width = c.height = 256; const g = c.getContext('2d');
+  g.fillStyle = '#d3a46c'; g.fillRect(0, 0, 256, 256);
+  for (let r = 125; r > 4; r -= 7 + Math.random() * 4) { g.strokeStyle = `rgba(120,76,36,${0.25 + Math.random() * 0.3})`; g.lineWidth = 1.5; g.beginPath(); g.ellipse(128 + Math.random() * 3, 128 + Math.random() * 3, r, r * 0.97, 0, 0, 7); g.stroke(); }
+  const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; return t;
+}
+const bark = barkTex(), ring = ringTex();
+function stump(x, z, r, h) {
+  const m = new THREE.Mesh(new THREE.CylinderGeometry(r, r * 1.08, h, 48), [new THREE.MeshStandardMaterial({ map: bark, roughness: 0.9 }), new THREE.MeshStandardMaterial({ map: ring, roughness: 0.8 }), new THREE.MeshStandardMaterial({ color: 0x5a3d24 })]);
+  m.position.set(x, h / 2, z); sh(m); scene.add(m);
+}
+stump(-4.9, -0.7, 1.55, 0.8); stump(-1.7, -0.7, 1.7, 0.8); stump(1.7, -0.7, 1.7, 0.8); stump(5.0, -0.7, 1.55, 0.8);
+stump(1.6, -3.3, 1.5, 0.95); stump(4.7, -3.3, 1.5, 0.95);
+{ // chão de madeira escura
+  const c = document.createElement('canvas'); c.width = 1024; c.height = 1024; const g = c.getContext('2d');
+  g.fillStyle = '#6b4528'; g.fillRect(0, 0, 1024, 1024);
+  for (let p = 0; p < 8; p++) { g.fillStyle = `hsl(${26 + Math.random() * 6},${38 + Math.random() * 8}%,${26 + Math.random() * 6}%)`; g.fillRect(0, p * 128, 1024, 128); for (let i = 0; i < 40; i++) { g.strokeStyle = `rgba(30,15,5,${0.08 + Math.random() * 0.15})`; g.lineWidth = Math.random() * 1.5 + 0.3; const y = p * 128 + Math.random() * 128; g.beginPath(); g.moveTo(0, y); g.bezierCurveTo(300, y + Math.random() * 5 - 2, 700, y + Math.random() * 5 - 2, 1024, y); g.stroke(); } g.fillStyle = 'rgba(20,10,4,0.5)'; g.fillRect(0, p * 128, 1024, 2); }
+  const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; t.anisotropy = 8; t.wrapS = t.wrapT = THREE.RepeatWrapping; t.repeat.set(2, 1.2);
+  const floor = new THREE.Mesh(new THREE.PlaneGeometry(48, 30), new THREE.MeshStandardMaterial({ map: t, roughness: 0.55 }));
+  floor.rotation.x = -Math.PI / 2; floor.position.set(0, -0.001, -2); floor.receiveShadow = true; scene.add(floor);
+}
+{ // tapete trançado
+  const c = document.createElement('canvas'); c.width = c.height = 1024; const g = c.getContext('2d');
+  g.fillStyle = '#9a6e40'; g.fillRect(0, 0, 1024, 1024);
+  for (let r = 505; r > 10; r -= 20) {
+    g.strokeStyle = `hsl(${32 + Math.random() * 4},${40 + Math.random() * 8}%,${48 + Math.random() * 8}%)`; g.lineWidth = 17; g.beginPath(); g.arc(512, 512, r, 0, 7); g.stroke();
+    g.strokeStyle = 'rgba(70,40,15,0.55)'; g.lineWidth = 2;
+    const steps = Math.floor(r / 3.2);
+    for (let i = 0; i < steps; i++) { const a = (i / steps) * 6.2832; g.beginPath(); g.moveTo(512 + Math.cos(a) * (r - 7), 512 + Math.sin(a) * (r - 7)); g.lineTo(512 + Math.cos(a + 0.05) * (r + 7), 512 + Math.sin(a + 0.05) * (r + 7)); g.stroke(); }
+  }
+  const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; t.anisotropy = 8;
+  const bt = new THREE.CanvasTexture(c); bt.anisotropy = 8;
+  const mat = new THREE.Mesh(new THREE.CircleGeometry(7.8, 96), new THREE.MeshStandardMaterial({ map: t, bumpMap: bt, bumpScale: 2.5, roughness: 0.95 }));
+  mat.rotation.x = -Math.PI / 2; mat.position.set(0, 0.012, 2.6); mat.receiveShadow = true; scene.add(mat);
+}
+function plant(x, z, s = 1, col = '#3f9a3a') {
+  const p = new THREE.Group(); p.position.set(x, 0, z); p.scale.setScalar(s); scene.add(p);
+  for (let i = 0; i < 6; i++) {
+    const lg = new THREE.Group(); lg.rotation.y = i * 1.05 + x; p.add(lg);
+    ell(lg, i % 2 ? col : '#58b04a', [0, 0.3 + (i % 3) * 0.06, 0.24], [0.11, 0.38 + (i % 3) * 0.07, 0.2], [0.85 - (i % 3) * 0.2, 0, 0]);
+  }
+}
+function rock(x, z, s = 1) {
+  const g = new THREE.Group(); g.position.set(x, 0, z); g.scale.setScalar(s); scene.add(g);
+  ell(g, '#8f8f98', [0, 0.17, 0], [0.34, 0.2, 0.28]); ell(g, '#a0a0a8', [0.22, 0.12, 0.1], [0.2, 0.14, 0.18]);
+}
+plant(-3.4, -1.4, 1.1); plant(3.6, -1.6, 1.0); plant(0, -1.8, 0.9); plant(-3.6, 1.0, 1.2); plant(3.4, 4.0, 1.0, '#4aa84a'); plant(-0.2, 4.6, 1.1); plant(6.9, 0.3, 1.2); plant(-7.2, 0.9, 1.1);
+rock(-3.5, 4.3, 1.1); rock(3.3, 0.9, 1.0); rock(6.7, 4.2, 1.0); rock(7.2, 3.8, 0.7); rock(-3.3, 0.6, 0.8); rock(-7.4, 3.9, 0.9);
+{ // novelos de lã
+  const y1 = new THREE.Group(); y1.position.set(-7.6, 0, 5.2); scene.add(y1); ell(y1, '#1f8a46', [0, 0.65, 0], 0.65);
+  const y2 = new THREE.Group(); y2.position.set(-6.5, 0, 6.2); scene.add(y2); ell(y2, '#f2a22a', [0, 0.5, 0], 0.5);
+  for (let i = 0; i < 3; i++) { const t = new THREE.Mesh(new THREE.TorusGeometry(0.67, 0.025, 6, 40), new THREE.MeshStandardMaterial({ color: 0x1b7a3c, roughness: 0.9 })); t.position.set(0, 0.65, 0); t.rotation.set(i * 1.0, i * 0.6, 0); y1.add(t); }
+}
+
+/* ---------- câmera e interação ---------- */
+const controls = new OrbitControls(camera, canvas);
+const target = new THREE.Vector3(0, 1.3, 0.2);
+controls.target.copy(target); controls.enableDamping = true; controls.dampingFactor = 0.07;
+controls.minPolarAngle = 0.4; controls.maxPolarAngle = 1.4; controls.minDistance = 6; controls.maxDistance = 40;
+function fit() {
+  const w = innerWidth, h = innerHeight, asp = w / h;
+  renderer.setSize(w, h, false); camera.aspect = asp;
+  const half = 8.1, dist = half / (Math.tan(THREE.MathUtils.degToRad(camera.fov / 2)) * Math.min(asp, 1.7));
+  const dir = new THREE.Vector3(0, 0.62, 0.8).normalize();
+  camera.position.copy(target).addScaledVector(dir, Math.max(dist, 12));
+  camera.updateProjectionMatrix(); controls.update();
+}
+addEventListener('resize', fit); fit();
+
+const tag = document.getElementById('tag'), tagDefault = tag.innerHTML;
+const ray = new THREE.Raycaster(), ptr = new THREE.Vector2();
+function pick(ev) {
+  const r = canvas.getBoundingClientRect();
+  ptr.set(((ev.clientX - r.left) / r.width) * 2 - 1, -((ev.clientY - r.top) / r.height) * 2 + 1);
+  ray.setFromCamera(ptr, camera);
+  const hits = ray.intersectObjects(dinos.map(d => d.g), true);
+  if (!hits.length) return null;
+  let o = hits[0].object; while (o && !dinos.some(d => d.g === o)) o = o.parent;
+  return dinos.find(d => d.g === o) || null;
+}
+let downAt = null;
+canvas.addEventListener('pointerdown', e => { downAt = [e.clientX, e.clientY]; });
+canvas.addEventListener('pointerup', e => {
+  if (!downAt || Math.hypot(e.clientX - downAt[0], e.clientY - downAt[1]) > 6) return;
+  const d = pick(e); if (d) { d.excite = 1; tag.textContent = d.name; }
+});
+canvas.addEventListener('pointermove', e => {
+  if (e.buttons) return;
+  const d = pick(e); canvas.classList.toggle('pointer', !!d);
+  if (d) tag.textContent = d.name; else if (tag.textContent && tag.innerHTML !== tagDefault) tag.innerHTML = tagDefault;
+});
+
+/* ---------- animação ---------- */
+const clock = new THREE.Clock();
+const reduce = matchMedia('(prefers-reduced-motion: reduce)').matches;
+function tick() {
+  const dt = Math.min(clock.getDelta(), 0.05), t = clock.elapsedTime, s = reduce ? 0 : 1;
+  for (const d of dinos) {
+    d.excite = Math.max(0, d.excite - dt * 0.8); const k = d.excite, ph = d.phase;
+    d.g.position.y = d.y + Math.abs(Math.sin(t * 10 + ph)) * 0.4 * k;
+    d.g.rotation.y = d.rotY + Math.sin(t * 13) * 0.14 * k;
+    d.g.scale.y = (d.g.scale.x) * (1 + Math.sin(t * 1.6 + ph) * 0.01 * s);
+    if (d.head) { d.head.rotation.x = Math.sin(t * 1.5 + ph) * 0.04 * s + Math.sin(t * 14) * 0.18 * k; d.head.rotation.y = Math.sin(t * 0.9 + ph) * 0.1 * s; }
+    for (const tp of d.tails) tp.rotation.y = Math.sin(t * 1.8 + ph) * 0.14 * s + Math.sin(t * 16) * 0.35 * k;
+    for (const n of d.necks) n.rotation.y = Math.sin(t * 0.8 + ph) * 0.05 * s + Math.sin(t * 9) * 0.08 * k;
+    for (const w of d.wings) w.g.rotation.z = w.base + w.s * (Math.sin(t * 2 + ph) * 0.05 * s + Math.sin(t * 18) * 0.5 * k);
+  }
+  controls.update(); renderer.render(scene, camera); requestAnimationFrame(tick);
+}
+tick();
+window.__ready = true;
+</script>
