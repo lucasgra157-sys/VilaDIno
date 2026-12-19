@@ -2,17 +2,28 @@ import { forwardRef, useEffect, useImperativeHandle, useRef, useState } from 're
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
-import { getLocationPose } from '../data/dinosaurs';
-import { createAllDinosaurs, DinoActor, updateDinoActors } from '../three/dinosaurs';
+import { getHousePosition, getLocationPose } from '../data/dinosaurs';
+import {
+  assignActorLocation,
+  createAllDinosaurs,
+  DinoActor,
+  updateDinoActors,
+} from '../three/dinosaurs';
 import { setTextureAnisotropy } from '../three/materials';
 import { createCentralPark, ParkRig, updateParkAnimations } from '../three/park';
+import { createVillageProps, PropsRig, updatePropsAnimations } from '../three/props';
 import { soundEngine } from '../three/sound';
 import { createVillage, VillageRig } from '../three/village';
 import {
+  CameraMotionId,
   CameraPresetId,
+  CameraTargetId,
+  CartConfig,
   DinoId,
   DinoRuntimeCommand,
   LightingMood,
+  PropKey,
+  PropVisibilityMap,
   StudioController,
 } from '../types/studio';
 
@@ -21,65 +32,163 @@ interface VillageViewportProps {
   dinoStates: Record<DinoId, DinoRuntimeCommand>;
   mood: LightingMood;
   partyLights: boolean;
+  cartConfig: CartConfig;
+  trainRunning: boolean;
+  visibleProps: PropVisibilityMap;
   onSelectDino: (id: DinoId) => void;
 }
 
-const _desiredCamPos = new THREE.Vector3();
-const _desiredTarget = new THREE.Vector3();
+interface ActiveCameraSpec {
+  preset: CameraPresetId;
+  target: CameraTargetId;
+  motion: CameraMotionId;
+  durationSec: number;
+  elapsedSec: number;
+  dinoId?: DinoId;
+  baseOffset: THREE.Vector3;
+  baseTarget: THREE.Vector3;
+  active: boolean;
+  hardCutPending: boolean;
+}
 
-function getCameraCoordinates(
+const _camGoalPos = new THREE.Vector3();
+const _camGoalTarget = new THREE.Vector3();
+const _tmpTarget = new THREE.Vector3();
+const _tmpPos = new THREE.Vector3();
+
+function resolveShotFrame(
   preset: CameraPresetId,
-  dino?: DinoActor
-): { pos: [number, number, number]; target: [number, number, number] } {
-  switch (preset) {
-    case 'table':
-      return { pos: [0, 24, 34], target: [0, 0.5, 0] };
-    case 'village':
-      return { pos: [0, 21, 22], target: [0, 0.8, 0] };
-    case 'park':
-      return { pos: [0, 10.5, 13.5], target: [0, 1.2, -0.5] };
-    case 'pond':
-      return { pos: [-9.2, 5.2, 7.6], target: [-4.4, 0.5, 2.2] };
-    case 'playground':
-      return { pos: [0.5, 6.8, 2.6], target: [0, 1.0, -3.8] };
-    case 'stage':
-      return { pos: [0, 4.4, 12.6], target: [0, 1.4, 5.6] };
-    case 'focus-dino':
-      if (dino) {
-        const dx = dino.currentX;
-        const dz = dino.currentZ;
-        const dy = dino.currentY;
-        const len = Math.hypot(dx, dz) || 1;
-        const ux = dx / len;
-        const uz = dz / len;
-        return {
-          pos: [dx - ux * 4.6 + 1.8, dy + 3.2, dz - uz * 4.6 + 3.8],
-          target: [dx, dy + 1.0, dz],
-        };
-      }
-      return { pos: [0, 14, 24], target: [0, 1.0, 1.0] };
-    case 'overview':
-    default:
-      return { pos: [0, 15.5, 25.5], target: [0, 1.1, 0.8] };
+  targetId: CameraTargetId,
+  dino: DinoActor | undefined,
+  propsRig: PropsRig
+): { pos: THREE.Vector3; target: THREE.Vector3 } {
+  const effectiveTarget: CameraTargetId =
+    targetId === 'auto'
+      ? preset === 'vila-aberta'
+        ? 'vila'
+        : preset === 'geral-parque'
+        ? 'parque'
+        : preset === 'casa-porta' || preset === 'foco-dino'
+        ? 'dino'
+        : preset === 'lago-ponte'
+        ? 'lago'
+        : preset === 'palco-festa'
+        ? 'palco'
+        : preset === 'rua-carrinho'
+        ? 'carrinho'
+        : 'parque'
+      : targetId;
+
+  const target = new THREE.Vector3(0, 1.0, 0);
+  if (effectiveTarget === 'vila') {
+    target.set(0, 1.0, 0);
+  } else if (effectiveTarget === 'parque') {
+    target.set(0, 1.3, -0.4);
+  } else if (effectiveTarget === 'lago') {
+    target.set(-4.2, 0.55, 2.2);
+  } else if (effectiveTarget === 'palco') {
+    target.set(0, 1.45, 5.8);
+  } else if (effectiveTarget === 'fonte') {
+    target.set(4.4, 0.85, 2.0);
+  } else if (effectiveTarget === 'sorvete') {
+    target.copy(propsRig.iceCreamStandPos).add(new THREE.Vector3(0, 1.1, 0));
+  } else if (effectiveTarget === 'carrinho') {
+    propsRig.cartGroup.getWorldPosition(target);
+    target.y += 0.7;
+  } else if (effectiveTarget === 'trem') {
+    propsRig.trainCars[0].group.getWorldPosition(target);
+    target.y += 0.75;
+  } else if (effectiveTarget === 'dino' && dino) {
+    target.set(dino.currentX, dino.currentY + 1.0, dino.currentZ);
   }
+
+  let pos = new THREE.Vector3(0, 15.5, 25.5);
+
+  switch (preset) {
+    case 'vila-aberta':
+      pos.set(0, 26, 36);
+      break;
+    case 'geral-parque':
+      pos.set(0, 11.2, 14.5);
+      break;
+    case 'casa-porta': {
+      const idx = dino?.index ?? 0;
+      const h = getHousePosition(idx);
+      const len = Math.hypot(h.x, h.z) || 1;
+      const ux = h.x / len;
+      const uz = h.z / len;
+      // Camera sits inside the circular wool road looking straight at the house front door, sign & mailbox
+      pos.set(h.x - ux * 6.8, 3.1, h.z - uz * 6.8);
+      target.set(h.x - ux * 0.8, 1.35, h.z - uz * 0.8);
+      break;
+    }
+    case 'lago-ponte':
+      pos.set(-9.4, 5.0, 7.2);
+      break;
+    case 'brinquedos':
+      pos.set(0.4, 7.6, 4.2);
+      target.set(-0.6, 1.0, -3.7);
+      break;
+    case 'palco-festa':
+      pos.set(0, 4.2, 12.8);
+      break;
+    case 'rua-carrinho': {
+      const tx = target.x;
+      const tz = target.z;
+      const len = Math.hypot(tx, tz) || 1;
+      const ux = tx / len;
+      const uz = tz / len;
+      pos.set(tx + ux * 6.4, 3.2, tz + uz * 6.4);
+      break;
+    }
+    case 'foco-dino': {
+      const dx = target.x;
+      const dz = target.z;
+      const len = Math.hypot(dx, dz) || 1;
+      const ux = dx / len;
+      const uz = dz / len;
+      pos.set(dx - ux * 4.4 + 1.5, target.y + 2.1, dz - uz * 4.4 + 3.2);
+      break;
+    }
+  }
+
+  return { pos, target };
 }
 
 export const VillageViewport = forwardRef<StudioController, VillageViewportProps>(
-  function VillageViewport({ selectedDinoId, dinoStates, mood, partyLights, onSelectDino }, ref) {
+  function VillageViewport(
+    {
+      selectedDinoId,
+      dinoStates,
+      mood,
+      partyLights,
+      cartConfig,
+      trainRunning,
+      visibleProps,
+      onSelectDino,
+    },
+    ref
+  ) {
     const mountRef = useRef<HTMLDivElement | null>(null);
     const [contextLost, setContextLost] = useState(false);
 
-    // Keep latest props in refs so the WebGL loop never restarts on state updates
+    // Keep latest props in refs so the WebGL loop never tears down
     const selectedDinoRef = useRef<DinoId>(selectedDinoId);
     const dinoStatesRef = useRef(dinoStates);
     const moodRef = useRef<LightingMood>(mood);
     const partyLightsRef = useRef<boolean>(partyLights);
+    const cartConfigRef = useRef<CartConfig>(cartConfig);
+    const trainRunningRef = useRef<boolean>(trainRunning);
+    const visiblePropsRef = useRef<PropVisibilityMap>(visibleProps);
     const onSelectDinoRef = useRef(onSelectDino);
 
     selectedDinoRef.current = selectedDinoId;
     dinoStatesRef.current = dinoStates;
     moodRef.current = mood;
     partyLightsRef.current = partyLights;
+    cartConfigRef.current = cartConfig;
+    trainRunningRef.current = trainRunning;
+    visiblePropsRef.current = visibleProps;
     onSelectDinoRef.current = onSelectDino;
 
     const runtimeRef = useRef<{
@@ -88,18 +197,48 @@ export const VillageViewport = forwardRef<StudioController, VillageViewportProps
       camera: THREE.PerspectiveCamera;
       controls: OrbitControls;
       actors: DinoActor[];
-      cameraTransitionActive: boolean;
+      parkRig: ParkRig;
+      propsRig: PropsRig;
+      cameraSpec: ActiveCameraSpec;
+      compositeCanvas: HTMLCanvasElement;
+      compositeCtx: CanvasRenderingContext2D | null;
     } | null>(null);
 
+    const drawCompositeFrame = () => {
+      const rt = runtimeRef.current;
+      if (!rt || !rt.compositeCtx) return;
+      const glCanvas = rt.renderer.domElement;
+      if (rt.compositeCanvas.width !== glCanvas.width || rt.compositeCanvas.height !== glCanvas.height) {
+        rt.compositeCanvas.width = glCanvas.width;
+        rt.compositeCanvas.height = glCanvas.height;
+      }
+      // Apply extra saturation ONLY on the recording/export composition canvas, NEVER CSS!
+      rt.compositeCtx.save();
+      rt.compositeCtx.filter = 'saturate(1.28) contrast(1.06)';
+      rt.compositeCtx.drawImage(glCanvas, 0, 0, rt.compositeCanvas.width, rt.compositeCanvas.height);
+      rt.compositeCtx.restore();
+    };
+
     useImperativeHandle(ref, () => ({
-      focusCamera(preset: CameraPresetId, dinoId?: DinoId) {
+      applyCameraSpec({ preset, target = 'auto', motion = 'estatico', hardCut = false, durationSec = 6, dinoId }) {
         const rt = runtimeRef.current;
         if (!rt) return;
-        const targetDino = dinoId ? rt.actors.find((a) => a.id === dinoId) : undefined;
-        const coords = getCameraCoordinates(preset, targetDino);
-        _desiredCamPos.set(...coords.pos);
-        _desiredTarget.set(...coords.target);
-        rt.cameraTransitionActive = true;
+        const focusId = dinoId ?? selectedDinoRef.current;
+        const dino = rt.actors.find((a) => a.id === focusId);
+        const frame = resolveShotFrame(preset, target, dino, rt.propsRig);
+
+        rt.cameraSpec = {
+          preset,
+          target,
+          motion,
+          durationSec: Math.max(2, durationSec),
+          elapsedSec: 0,
+          dinoId: focusId,
+          baseOffset: frame.pos.clone().sub(frame.target),
+          baseTarget: frame.target.clone(),
+          active: true,
+          hardCutPending: hardCut,
+        };
       },
       triggerBounce(dinoId: DinoId) {
         const rt = runtimeRef.current;
@@ -110,18 +249,31 @@ export const VillageViewport = forwardRef<StudioController, VillageViewportProps
           soundEngine.playBounce(actor.index % 6);
         }
       },
+      honkCart() {
+        const rt = runtimeRef.current;
+        if (!rt) return;
+        rt.propsRig.cartHonkBounce = 1;
+        soundEngine.playHorn();
+      },
+      tootTrain() {
+        soundEngine.playTrainToot();
+      },
       captureScreenshot() {
         const rt = runtimeRef.current;
         if (!rt) return null;
         rt.renderer.render(rt.scene, rt.camera);
-        return rt.renderer.domElement.toDataURL('image/png');
+        drawCompositeFrame();
+        return rt.compositeCanvas.toDataURL('image/png');
       },
-      getCanvas() {
-        return runtimeRef.current?.renderer.domElement ?? null;
+      getCompositeStream(fps = 30) {
+        const rt = runtimeRef.current;
+        if (!rt || typeof rt.compositeCanvas.captureStream !== 'function') return null;
+        drawCompositeFrame();
+        return rt.compositeCanvas.captureStream(fps);
       },
     }));
 
-    // Sync actor target poses and actions whenever studio state updates
+    // Assign named-waypoint navigation paths whenever dinoStates updates (never teleports!)
     useEffect(() => {
       const rt = runtimeRef.current;
       if (!rt) return;
@@ -130,15 +282,26 @@ export const VillageViewport = forwardRef<StudioController, VillageViewportProps
         if (!cmd) continue;
         actor.action = cmd.action;
         if (actor.location !== cmd.location) {
-          actor.location = cmd.location;
-          const pose = getLocationPose(actor.index, cmd.location);
-          actor.targetX = pose.x;
-          actor.targetY = pose.y;
-          actor.targetZ = pose.z;
-          actor.targetRotY = pose.rotY;
+          assignActorLocation(actor, cmd.location);
         }
       }
     }, [dinoStates]);
+
+    // Show/hide stowed park, transport, party & street groups instantly without rebuilding geometry
+    useEffect(() => {
+      const rt = runtimeRef.current;
+      if (!rt) return;
+      (Object.entries(rt.parkRig.toggleGroups) as Array<[PropKey, THREE.Group | undefined]>).forEach(
+        ([key, grp]) => {
+          if (grp) grp.visible = Boolean(visibleProps[key]);
+        }
+      );
+      (Object.entries(rt.propsRig.toggleGroups) as Array<[PropKey, THREE.Group | undefined]>).forEach(
+        ([key, grp]) => {
+          if (grp) grp.visible = Boolean(visibleProps[key]);
+        }
+      );
+    }, [visibleProps]);
 
     useEffect(() => {
       const container = mountRef.current;
@@ -161,7 +324,8 @@ export const VillageViewport = forwardRef<StudioController, VillageViewportProps
       });
       renderer.outputColorSpace = THREE.SRGBColorSpace;
       renderer.toneMapping = THREE.ACESFilmicToneMapping;
-      renderer.toneMappingExposure = 1.02;
+      // Slightly crisper ACES exposure for vivid, kid-friendly crochet colors
+      renderer.toneMappingExposure = 1.12;
       renderer.setPixelRatio(isSoftwareGl ? 1 : Math.min(window.devicePixelRatio, 2));
       renderer.shadowMap.enabled = !isSoftwareGl;
       renderer.shadowMap.type = THREE.PCFSoftShadowMap;
@@ -174,10 +338,17 @@ export const VillageViewport = forwardRef<StudioController, VillageViewportProps
       canvas.style.touchAction = 'none';
       container.appendChild(canvas);
 
+      // Explicit maximum anisotropy for yarn, road, meadow, wood, and sign legibility
       setTextureAnisotropy(renderer.capabilities.getMaxAnisotropy());
 
+      // Offscreen composition canvas solely for recording/PNG capture saturation boost
+      const compositeCanvas = document.createElement('canvas');
+      compositeCanvas.width = 1280;
+      compositeCanvas.height = 720;
+      const compositeCtx = compositeCanvas.getContext('2d');
+
       const scene = new THREE.Scene();
-      scene.fog = new THREE.FogExp2(0x4f3827, 0.0085);
+      scene.fog = new THREE.FogExp2(0x523b29, 0.008);
 
       const pmremGenerator = new THREE.PMREMGenerator(renderer);
       const roomEnv = new RoomEnvironment();
@@ -189,24 +360,23 @@ export const VillageViewport = forwardRef<StudioController, VillageViewportProps
         38,
         Math.max(1, container.clientWidth) / Math.max(1, container.clientHeight),
         0.2,
-        140
+        150
       );
-      camera.position.set(0, 15.5, 25.5);
+      camera.position.set(0, 26, 36);
 
-      // Warm/Cool 3-point craft studio lighting
-      const hemi = new THREE.HemisphereLight(0xfff1dc, 0x6f5137, 1.45);
+      const hemi = new THREE.HemisphereLight(0xfff1dc, 0x6f5137, 1.48);
       scene.add(hemi);
 
       const sun = new THREE.DirectionalLight(0xffdfa8, 2.75);
       sun.position.set(-14, 22, 16);
       sun.castShadow = !isSoftwareGl;
       sun.shadow.mapSize.set(2048, 2048);
-      sun.shadow.camera.left = -23;
-      sun.shadow.camera.right = 23;
-      sun.shadow.camera.top = 23;
-      sun.shadow.camera.bottom = -23;
+      sun.shadow.camera.left = -24;
+      sun.shadow.camera.right = 24;
+      sun.shadow.camera.top = 24;
+      sun.shadow.camera.bottom = -24;
       sun.shadow.camera.near = 2;
-      sun.shadow.camera.far = 65;
+      sun.shadow.camera.far = 68;
       sun.shadow.bias = -0.0005;
       sun.shadow.normalBias = 0.025;
       sun.shadow.radius = 2.5;
@@ -218,9 +388,22 @@ export const VillageViewport = forwardRef<StudioController, VillageViewportProps
 
       const villageRig: VillageRig = createVillage(scene);
       const parkRig: ParkRig = createCentralPark(scene);
+      const propsRig: PropsRig = createVillageProps(scene);
       const actors: DinoActor[] = createAllDinosaurs(scene);
 
-      // Apply initial dino states
+      // Sync initial visibility of stowed groups on mount
+      (Object.entries(parkRig.toggleGroups) as Array<[PropKey, THREE.Group | undefined]>).forEach(
+        ([key, grp]) => {
+          if (grp) grp.visible = Boolean(visiblePropsRef.current[key]);
+        }
+      );
+      (Object.entries(propsRig.toggleGroups) as Array<[PropKey, THREE.Group | undefined]>).forEach(
+        ([key, grp]) => {
+          if (grp) grp.visible = Boolean(visiblePropsRef.current[key]);
+        }
+      );
+
+      // Initialize starting positions directly on mount only (never teleport during playback)
       for (const actor of actors) {
         const cmd = dinoStatesRef.current[actor.id];
         if (cmd) {
@@ -237,13 +420,20 @@ export const VillageViewport = forwardRef<StudioController, VillageViewportProps
       }
 
       const controls = new OrbitControls(camera, canvas);
-      controls.target.set(0, 1.1, 0.8);
+      controls.target.set(0, 1.0, 0);
       controls.enableDamping = !isSoftwareGl;
       controls.dampingFactor = 0.07;
-      controls.minPolarAngle = 0.25;
-      controls.maxPolarAngle = 1.45;
-      controls.minDistance = 5;
-      controls.maxDistance = 48;
+      controls.minPolarAngle = 0.22;
+      controls.maxPolarAngle = 1.46;
+      controls.minDistance = 4.2;
+      controls.maxDistance = 54;
+
+      const initFrame = resolveShotFrame(
+        'vila-aberta',
+        'dino',
+        actors[0],
+        propsRig
+      );
 
       const rt = {
         renderer,
@@ -251,12 +441,27 @@ export const VillageViewport = forwardRef<StudioController, VillageViewportProps
         camera,
         controls,
         actors,
-        cameraTransitionActive: false,
+        parkRig,
+        propsRig,
+        compositeCanvas,
+        compositeCtx,
+        cameraSpec: {
+          preset: 'vila-aberta' as CameraPresetId,
+          target: 'dino' as CameraTargetId,
+          motion: 'descer' as CameraMotionId,
+          durationSec: 7,
+          elapsedSec: 0,
+          dinoId: 'tiranossauro' as DinoId,
+          baseOffset: initFrame.pos.clone().sub(initFrame.target),
+          baseTarget: initFrame.target.clone(),
+          active: true,
+          hardCutPending: false,
+        },
       };
       runtimeRef.current = rt;
 
       const onControlStart = () => {
-        rt.cameraTransitionActive = false;
+        rt.cameraSpec.active = false;
       };
       controls.addEventListener('start', onControlStart);
 
@@ -274,7 +479,7 @@ export const VillageViewport = forwardRef<StudioController, VillageViewportProps
       handleResize();
       window.addEventListener('resize', handleResize);
 
-      // Raycasting for clicking dinosaurs or their houses
+      // Raycasting for picking dinosaurs or houses
       const raycaster = new THREE.Raycaster();
       const pointer = new THREE.Vector2();
       let downAt: [number, number] | null = null;
@@ -295,8 +500,10 @@ export const VillageViewport = forwardRef<StudioController, VillageViewportProps
           if (hitId) return hitId;
         }
 
-        const houseGroups = Array.from(villageRig.houseGroups.values());
-        const houseHits = raycaster.intersectObjects(houseGroups, true);
+        const houseHits = raycaster.intersectObjects(
+          Array.from(villageRig.houseGroups.values()),
+          true
+        );
         if (houseHits.length > 0) {
           const hitHouseId = houseHits[0].object.userData.houseDinoId as DinoId | undefined;
           if (hitHouseId) return hitHouseId;
@@ -384,10 +591,9 @@ export const VillageViewport = forwardRef<StudioController, VillageViewportProps
         const dt = Math.min(clock.getDelta(), 0.05);
         const t = clock.elapsedTime;
 
-        // Smooth lighting mood transition
         const activeMood = moodRef.current;
         let targetSunInt = 2.75;
-        let targetHemiInt = 1.45;
+        let targetHemiInt = 1.48;
         let targetLampGlow = 0.45;
 
         if (activeMood === 'golden') {
@@ -399,8 +605,8 @@ export const VillageViewport = forwardRef<StudioController, VillageViewportProps
         } else if (activeMood === 'party') {
           sunTargetColor.setHex(0x9fb8ff);
           hemiSkyTarget.setHex(0xb8c5ff);
-          targetSunInt = 1.15;
-          targetHemiInt = 0.85;
+          targetSunInt = 1.2;
+          targetHemiInt = 0.88;
           targetLampGlow = 1.75;
         } else {
           sunTargetColor.setHex(0xffdfa8);
@@ -431,28 +637,123 @@ export const VillageViewport = forwardRef<StudioController, VillageViewportProps
           );
         }
 
-        // Smooth camera preset transition
-        if (rt.cameraTransitionActive) {
-          camera.position.x = THREE.MathUtils.damp(camera.position.x, _desiredCamPos.x, 4.5, dt);
-          camera.position.y = THREE.MathUtils.damp(camera.position.y, _desiredCamPos.y, 4.5, dt);
-          camera.position.z = THREE.MathUtils.damp(camera.position.z, _desiredCamPos.z, 4.5, dt);
-          controls.target.x = THREE.MathUtils.damp(controls.target.x, _desiredTarget.x, 5.0, dt);
-          controls.target.y = THREE.MathUtils.damp(controls.target.y, _desiredTarget.y, 5.0, dt);
-          controls.target.z = THREE.MathUtils.damp(controls.target.z, _desiredTarget.z, 5.0, dt);
+        // Update all 16 village/transport/party props BEFORE actors so cart anchors stay exact
+        const cartCfg = cartConfigRef.current;
+        const cartVisible = Boolean(visiblePropsRef.current.cart);
+        const trainVisible = Boolean(visiblePropsRef.current.train);
+        const stageVisible = Boolean(visiblePropsRef.current.stage);
 
-          if (
-            camera.position.distanceTo(_desiredCamPos) < 0.08 &&
-            controls.target.distanceTo(_desiredTarget) < 0.05
-          ) {
-            rt.cameraTransitionActive = false;
+        updatePropsAnimations(propsRig, dt, t, {
+          cartMoving: cartVisible && cartCfg.moving,
+          cartHeadlights: cartVisible && cartCfg.headlights,
+          trainRunning: trainVisible && trainRunningRef.current,
+          mood: activeMood,
+          reduceMotion,
+        });
+
+        // Update dinosaurs using safe named-waypoint paths & cart riding/pushing only when cart is visible
+        updateDinoActors(actors, dt, t, selectedDinoRef.current, reduceMotion, {
+          mode: cartVisible ? cartCfg.mode : 'off',
+          driverId: cartCfg.driverId,
+          seatAnchor: propsRig.cartSeatAnchor,
+          pushAnchor: propsRig.cartPushAnchor,
+          cartYaw: propsRig.cartGroup.rotation.y,
+        });
+
+        updateParkAnimations(parkRig, t, stageVisible && partyLightsRef.current, reduceMotion);
+
+        // Declarative 8-shot camera choreography with motion + target + hardCut support
+        const spec = rt.cameraSpec;
+        if (spec.active) {
+          spec.elapsedSec += dt;
+          const u = THREE.MathUtils.clamp(spec.elapsedSec / Math.max(0.5, spec.durationSec), 0, 1);
+          const ease = u * u * (3 - 2 * u);
+
+          // Live target tracking for moving subjects (carrinho, trem, protagonista)
+          const focusActor = spec.dinoId
+            ? actors.find((a) => a.id === spec.dinoId)
+            : actors.find((a) => a.id === selectedDinoRef.current);
+
+          if (spec.target === 'carrinho' || (spec.target === 'auto' && spec.preset === 'rua-carrinho')) {
+            propsRig.cartGroup.getWorldPosition(_tmpTarget);
+            _tmpTarget.y += 0.7;
+          } else if (spec.target === 'trem') {
+            propsRig.trainCars[0].group.getWorldPosition(_tmpTarget);
+            _tmpTarget.y += 0.75;
+          } else if (spec.target === 'dino' && focusActor) {
+            _tmpTarget.set(focusActor.currentX, focusActor.currentY + 1.0, focusActor.currentZ);
+          } else {
+            _tmpTarget.copy(spec.baseTarget);
+          }
+
+          // Compute base offset modulated by declared cameraMotion
+          _tmpPos.copy(spec.baseOffset);
+          if (spec.motion === 'subir') {
+            // Pulls up & slightly back (perfect for Ending revealing the whole village!)
+            _tmpPos.set(
+              spec.baseOffset.x * THREE.MathUtils.lerp(0.32, 1.05, ease),
+              THREE.MathUtils.lerp(5.2, Math.max(27, spec.baseOffset.y), ease),
+              spec.baseOffset.z * THREE.MathUtils.lerp(0.38, 1.08, ease)
+            );
+            if (spec.preset === 'vila-aberta') {
+              _camGoalTarget.set(
+                THREE.MathUtils.lerp(0, 0, ease),
+                THREE.MathUtils.lerp(1.4, 1.0, ease),
+                THREE.MathUtils.lerp(5.8, 0, ease)
+              );
+            } else {
+              _camGoalTarget.copy(_tmpTarget);
+            }
+          } else if (spec.motion === 'descer') {
+            // Starts high revealing the entire village and descends gently onto the target/house!
+            _tmpPos.set(
+              spec.baseOffset.x * THREE.MathUtils.lerp(1.06, 0.34, ease),
+              THREE.MathUtils.lerp(Math.max(27, spec.baseOffset.y), 4.6, ease),
+              spec.baseOffset.z * THREE.MathUtils.lerp(1.08, 0.38, ease)
+            );
+            _camGoalTarget.copy(_tmpTarget);
+          } else if (spec.motion === 'orbitar') {
+            const ang = (ease - 0.5) * 0.9;
+            const c = Math.cos(ang);
+            const s = Math.sin(ang);
+            const ox = spec.baseOffset.x;
+            const oz = spec.baseOffset.z;
+            _tmpPos.set(ox * c - oz * s, spec.baseOffset.y, ox * s + oz * c);
+            _camGoalTarget.copy(_tmpTarget);
+          } else if (spec.motion === 'aproximar') {
+            const k = THREE.MathUtils.lerp(1.18, 0.72, ease);
+            _tmpPos.multiplyScalar(k);
+            _camGoalTarget.copy(_tmpTarget);
+          } else if (spec.motion === 'afastar') {
+            const k = THREE.MathUtils.lerp(0.74, 1.24, ease);
+            _tmpPos.multiplyScalar(k);
+            _camGoalTarget.copy(_tmpTarget);
+          } else {
+            _camGoalTarget.copy(_tmpTarget);
+          }
+
+          _camGoalPos.copy(_camGoalTarget).add(_tmpPos);
+
+          if (spec.hardCutPending) {
+            // Instant hard cut (camera only — characters never teleport!)
+            camera.position.copy(_camGoalPos);
+            controls.target.copy(_camGoalTarget);
+            spec.hardCutPending = false;
+          } else {
+            camera.position.x = THREE.MathUtils.damp(camera.position.x, _camGoalPos.x, 4.2, dt);
+            camera.position.y = THREE.MathUtils.damp(camera.position.y, _camGoalPos.y, 4.2, dt);
+            camera.position.z = THREE.MathUtils.damp(camera.position.z, _camGoalPos.z, 4.2, dt);
+            controls.target.x = THREE.MathUtils.damp(controls.target.x, _camGoalTarget.x, 4.8, dt);
+            controls.target.y = THREE.MathUtils.damp(controls.target.y, _camGoalTarget.y, 4.8, dt);
+            controls.target.z = THREE.MathUtils.damp(controls.target.z, _camGoalTarget.z, 4.8, dt);
           }
         }
 
-        updateDinoActors(actors, dt, t, selectedDinoRef.current, reduceMotion);
-        updateParkAnimations(parkRig, t, partyLightsRef.current, reduceMotion);
-
         controls.update();
         renderer.render(scene, camera);
+
+        // Keep offscreen recording composition canvas fresh for active MediaRecorder streams
+        drawCompositeFrame();
 
         if (isSoftwareGl) {
           afterDraw(tick);

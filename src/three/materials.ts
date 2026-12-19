@@ -6,15 +6,20 @@ export function setTextureAnisotropy(value: number) {
   maxAnisotropy = Math.max(1, value);
 }
 
-const STITCH_W = 0.5;
-const STITCHES = 6;
+export function getTextureAnisotropy(): number {
+  return maxAnisotropy;
+}
+
+// Slightly larger stitch scale so yarn texture reads clearly even from distant overview shots
+const STITCH_W = 0.62;
+const STITCHES = 5;
 
 const stitchCanvas = (() => {
   const S = 256;
   const c = document.createElement('canvas');
   c.width = c.height = S;
   const g = c.getContext('2d')!;
-  g.fillStyle = '#a0a0a0';
+  g.fillStyle = '#8b8b8b';
   g.fillRect(0, 0, S, S);
   const cw = S / STITCHES;
   g.lineCap = 'round';
@@ -25,16 +30,17 @@ const stitchCanvas = (() => {
       for (const dx of [-S, 0, S]) {
         for (const s of [-1, 1]) {
           g.beginPath();
-          g.moveTo(cx + dx + s * cw * 0.34, cy - cw * 0.38);
-          g.quadraticCurveTo(cx + dx + s * cw * 0.14, cy + cw * 0.02, cx + dx, cy + cw * 0.38);
-          g.strokeStyle = '#5a5a5a';
-          g.lineWidth = cw * 0.38;
+          g.moveTo(cx + dx + s * cw * 0.36, cy - cw * 0.4);
+          g.quadraticCurveTo(cx + dx + s * cw * 0.14, cy + cw * 0.04, cx + dx, cy + cw * 0.4);
+          // Deeper shadow groove + bright yarn highlight for distance legibility while staying matte/flat
+          g.strokeStyle = '#3f3f3f';
+          g.lineWidth = cw * 0.42;
           g.stroke();
           g.strokeStyle = '#dcdcdc';
-          g.lineWidth = cw * 0.28;
+          g.lineWidth = cw * 0.3;
           g.stroke();
           g.strokeStyle = '#ffffff';
-          g.lineWidth = cw * 0.1;
+          g.lineWidth = cw * 0.12;
           g.stroke();
         }
       }
@@ -46,7 +52,7 @@ const stitchCanvas = (() => {
 const texCache = new Map<string, THREE.CanvasTexture>();
 
 export function stitchTex(rx: number, ry: number, srgb: boolean): THREE.CanvasTexture {
-  const key = `${rx}x${ry}|${srgb ? 1 : 0}`;
+  const key = `${rx}x${ry}|${srgb ? 1 : 0}|${maxAnisotropy}`;
   const cached = texCache.get(key);
   if (cached) return cached;
   const t = new THREE.CanvasTexture(stitchCanvas);
@@ -65,22 +71,24 @@ export function yarn(color: string, rx = 3, ry = 2): THREE.MeshPhysicalMaterial 
   const cached = matCache.get(key);
   if (cached) return cached;
   const col = new THREE.Color(color);
+  // Vivid, crisp kids-channel yarn saturation directly in PBR color space (never CSS)
+  col.offsetHSL(0, 0.16, 0.02);
   const mat = new THREE.MeshPhysicalMaterial({
-    color: col.clone().multiplyScalar(2.15),
+    color: col.clone().multiplyScalar(2.22),
     map: stitchTex(rx, ry, true),
     bumpMap: stitchTex(rx, ry, false),
-    bumpScale: 2.6,
-    roughness: 0.94,
+    bumpScale: 3.15,
+    roughness: 0.92,
     metalness: 0.0,
     sheen: 1.0,
-    sheenRoughness: 0.52,
-    sheenColor: col.clone().lerp(new THREE.Color(1, 1, 1), 0.45),
+    sheenRoughness: 0.54,
+    sheenColor: col.clone().lerp(new THREE.Color(1, 1, 1), 0.42),
   });
   matCache.set(key, mat);
   return mat;
 }
 
-export function woodMaterial(color: string, roughness = 0.72): THREE.MeshStandardMaterial {
+export function woodMaterial(color: string, roughness = 0.74): THREE.MeshStandardMaterial {
   return new THREE.MeshStandardMaterial({
     color,
     roughness,
@@ -275,16 +283,16 @@ export function makeTableWoodTexture(): THREE.CanvasTexture {
     g.fillStyle = `hsl(${27 + (p % 3) * 2}, ${38 + (p % 2) * 5}%, ${30 + (p % 3) * 3}%)`;
     g.fillRect(0, p * 128, 1024, 128);
     for (let i = 0; i < 45; i++) {
-      g.strokeStyle = `rgba(34, 16, 6, ${0.07 + (i % 5) * 0.03})`;
-      g.lineWidth = 0.6 + (i % 3) * 0.6;
+      g.strokeStyle = `rgba(34, 16, 6, ${0.08 + (i % 5) * 0.035})`;
+      g.lineWidth = 0.8 + (i % 3) * 0.7;
       const y = p * 128 + ((i * 23) % 124);
       g.beginPath();
       g.moveTo(0, y);
       g.bezierCurveTo(320, y + (i % 2 ? 4 : -4), 700, y + (i % 3 ? -3 : 3), 1024, y);
       g.stroke();
     }
-    g.fillStyle = 'rgba(30, 14, 5, 0.38)';
-    g.fillRect(0, p * 128, 1024, 2);
+    g.fillStyle = 'rgba(30, 14, 5, 0.42)';
+    g.fillRect(0, p * 128, 1024, 2.5);
   }
   const t = new THREE.CanvasTexture(c);
   t.colorSpace = THREE.SRGBColorSpace;
@@ -298,40 +306,40 @@ export function makeMeadowMatTexture(): { map: THREE.CanvasTexture; bump: THREE.
   const c = document.createElement('canvas');
   c.width = c.height = 1024;
   const g = c.getContext('2d')!;
-  g.fillStyle = '#7db864';
+  g.fillStyle = '#6ec24f';
   g.fillRect(0, 0, 1024, 1024);
 
-  // Subtle concentric crochet meadow rings + soft clover speckles
+  // Stronger concentric crochet grass loops so they stay crisp & readable from high overview angles
   for (let r = 508; r > 12; r -= 16) {
-    const shade = 48 + Math.sin(r * 0.05) * 4;
-    g.strokeStyle = `hsl(104, 42%, ${shade}%)`;
+    const shade = 44 + Math.sin(r * 0.055) * 5;
+    g.strokeStyle = `hsl(104, 58%, ${shade}%)`;
     g.lineWidth = 14;
     g.beginPath();
     g.arc(512, 512, r, 0, Math.PI * 2);
     g.stroke();
 
-    g.strokeStyle = 'rgba(42, 82, 28, 0.22)';
-    g.lineWidth = 2;
-    const steps = Math.max(12, Math.floor(r / 3.4));
+    g.strokeStyle = 'rgba(28, 72, 16, 0.36)';
+    g.lineWidth = 2.6;
+    const steps = Math.max(12, Math.floor(r / 3.8));
     for (let i = 0; i < steps; i++) {
       const a = (i / steps) * Math.PI * 2;
       g.beginPath();
-      g.moveTo(512 + Math.cos(a) * (r - 6), 512 + Math.sin(a) * (r - 6));
-      g.lineTo(512 + Math.cos(a + 0.04) * (r + 6), 512 + Math.sin(a + 0.04) * (r + 6));
+      g.moveTo(512 + Math.cos(a) * (r - 6.5), 512 + Math.sin(a) * (r - 6.5));
+      g.lineTo(512 + Math.cos(a + 0.04) * (r + 6.5), 512 + Math.sin(a + 0.04) * (r + 6.5));
       g.stroke();
     }
   }
 
-  // Braided cream border around the edge of the crochet meadow
-  g.strokeStyle = '#efe0be';
-  g.lineWidth = 18;
+  // Braided cream crochet border around meadow perimeter
+  g.strokeStyle = '#f2e4c2';
+  g.lineWidth = 20;
   g.beginPath();
-  g.arc(512, 512, 502, 0, Math.PI * 2);
+  g.arc(512, 512, 501, 0, Math.PI * 2);
   g.stroke();
-  g.strokeStyle = '#d4b784';
-  g.lineWidth = 4;
+  g.strokeStyle = '#cfa972';
+  g.lineWidth = 4.5;
   g.beginPath();
-  g.arc(512, 512, 493, 0, Math.PI * 2);
+  g.arc(512, 512, 491, 0, Math.PI * 2);
   g.stroke();
 
   const map = new THREE.CanvasTexture(c);
@@ -349,29 +357,27 @@ export function makeWoolRoadTexture(): THREE.CanvasTexture {
   c.width = 512;
   c.height = 128;
   const g = c.getContext('2d')!;
-  g.fillStyle = '#e7cf9e';
+  g.fillStyle = '#edd18f';
   g.fillRect(0, 0, 512, 128);
 
-  // Braided wool strands along the road
   const rows = 4;
   const rh = 128 / rows;
   for (let r = 0; r < rows; r++) {
     const cy = r * rh + rh / 2;
-    g.fillStyle = r % 2 === 0 ? '#f0dcb2' : '#dec088';
+    g.fillStyle = r % 2 === 0 ? '#fae6b4' : '#e5c176';
     g.fillRect(0, r * rh + 2, 512, rh - 4);
-    g.strokeStyle = '#b99358';
-    g.lineWidth = 3;
-    for (let x = -16; x < 530; x += 24) {
+    g.strokeStyle = '#9e7030';
+    g.lineWidth = 4;
+    for (let x = -16; x < 530; x += 22) {
       g.beginPath();
-      g.moveTo(x, cy - rh * 0.35);
-      g.quadraticCurveTo(x + 12, cy, x + 22, cy + rh * 0.35);
+      g.moveTo(x, cy - rh * 0.36);
+      g.quadraticCurveTo(x + 11, cy, x + 20, cy + rh * 0.36);
       g.stroke();
     }
   }
-  // Borders
-  g.fillStyle = '#caa268';
-  g.fillRect(0, 0, 512, 8);
-  g.fillRect(0, 120, 512, 8);
+  g.fillStyle = '#bd9252';
+  g.fillRect(0, 0, 512, 10);
+  g.fillRect(0, 118, 512, 10);
 
   const t = new THREE.CanvasTexture(c);
   t.colorSpace = THREE.SRGBColorSpace;
@@ -410,15 +416,39 @@ export function makeSignTexture(
   return t;
 }
 
+export function makeNumberBadgeTexture(num: number, accentColor: string): THREE.CanvasTexture {
+  const c = document.createElement('canvas');
+  c.width = 160;
+  c.height = 160;
+  const g = c.getContext('2d')!;
+
+  g.fillStyle = '#fff8e8';
+  g.fillRect(0, 0, 160, 160);
+  g.strokeStyle = accentColor;
+  g.lineWidth = 14;
+  g.strokeRect(8, 8, 144, 144);
+
+  g.fillStyle = '#2d1e12';
+  g.font = '700 98px "Fraunces", Georgia, serif';
+  g.textAlign = 'center';
+  g.textBaseline = 'middle';
+  g.fillText(String(num), 80, 86);
+
+  const t = new THREE.CanvasTexture(c);
+  t.colorSpace = THREE.SRGBColorSpace;
+  t.anisotropy = maxAnisotropy;
+  return t;
+}
+
 export function makeBackdropTexture(): THREE.CanvasTexture {
   const c = document.createElement('canvas');
   c.width = 1024;
   c.height = 512;
   const g = c.getContext('2d')!;
   const grd = g.createLinearGradient(0, 0, 0, 512);
-  grd.addColorStop(0, '#3a2a1d');
-  grd.addColorStop(0.65, '#593d28');
-  grd.addColorStop(1, '#714e34');
+  grd.addColorStop(0, '#3d2c1f');
+  grd.addColorStop(0.65, '#5c402a');
+  grd.addColorStop(1, '#755236');
   g.fillStyle = grd;
   g.fillRect(0, 0, 1024, 512);
 

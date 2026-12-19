@@ -424,6 +424,19 @@ function buildDinoHouse(
   );
   flag.position.set(0.16, 0.86, 0.04);
   mbGroup.add(flag);
+
+  // Cute white mail envelope peeking out on protagonist and alternating houses
+  if (index % 3 === 0) {
+    const env = sh(
+      new THREE.Mesh(
+        new THREE.BoxGeometry(0.18, 0.12, 0.03),
+        new THREE.MeshStandardMaterial({ color: '#fff8ea', roughness: 0.65 })
+      )
+    );
+    env.position.set(0, 0.82, 0.21);
+    env.rotation.x = 0.28;
+    mbGroup.add(env);
+  }
   house.add(mbGroup);
 
   return house;

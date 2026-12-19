@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { PropKey } from '../types/studio';
 import { cone, ell, makeSignTexture, sh, woodMaterial, yarn } from './materials';
 
 export interface DuckRig {
@@ -23,6 +24,7 @@ export interface ParkRig {
   partyBulbMats: THREE.MeshStandardMaterial[];
   partySpotLights: THREE.PointLight[];
   treeLanternMats: THREE.MeshStandardMaterial[];
+  toggleGroups: Partial<Record<PropKey, THREE.Group>>;
 }
 
 function buildGiantCrochetTree(
@@ -104,13 +106,13 @@ function buildDuckPond(scene: THREE.Scene, ducks: DuckRig[]) {
   const pond = new THREE.Group();
   pond.position.set(pondCenter.x, 0.04, pondCenter.z);
 
-  // Soft crochet water surface
+  // Bright vivid crochet pond water
   const waterMat = new THREE.MeshPhysicalMaterial({
-    color: '#4ab8e8',
-    roughness: 0.22,
+    color: '#25b8f5',
+    roughness: 0.18,
     metalness: 0.05,
-    clearcoat: 0.7,
-    clearcoatRoughness: 0.2,
+    clearcoat: 0.78,
+    clearcoatRoughness: 0.18,
   });
   const water = new THREE.Mesh(new THREE.CylinderGeometry(2.15, 2.2, 0.06, 48), waterMat);
   water.position.y = 0.03;
@@ -386,100 +388,6 @@ function buildFountain(scene: THREE.Scene, fountainDrops: FountainDrop[]) {
   scene.add(g);
 }
 
-function buildParkBenchesAndDecor(scene: THREE.Scene) {
-  const woodMat = woodMaterial('#8b5932', 0.72);
-  const legMat = woodMaterial('#4f331d', 0.8);
-
-  const addBench = (x: number, z: number, rotY: number) => {
-    const b = new THREE.Group();
-    b.position.set(x, 0.04, z);
-    b.rotation.y = rotY;
-
-    const seat = sh(new THREE.Mesh(new THREE.BoxGeometry(1.45, 0.09, 0.46), woodMat));
-    seat.position.y = 0.36;
-    b.add(seat);
-
-    const back = sh(new THREE.Mesh(new THREE.BoxGeometry(1.45, 0.38, 0.08), woodMat));
-    back.position.set(0, 0.62, -0.2);
-    back.rotation.x = -0.15;
-    b.add(back);
-
-    for (const sx of [-0.58, 0.58]) {
-      for (const sz of [-0.16, 0.16]) {
-        const leg = sh(new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.36, 0.08), legMat));
-        leg.position.set(sx, 0.18, sz);
-        b.add(leg);
-      }
-      const arm = sh(new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.08, 0.46), legMat));
-      arm.position.set(sx, 0.52, -0.02);
-      b.add(arm);
-    }
-    scene.add(b);
-  };
-
-  addBench(-1.6, 2.5, 0.85);
-  addBench(2.1, -0.2, -1.2);
-
-  // Colorful crochet flowers scattered around the park
-  const flowerSpecs: Array<[number, number, string]> = [
-    [-2.2, -0.4, '#f2b828'],
-    [1.9, -1.9, '#e56a9c'],
-    [-2.6, 4.3, '#f4a0b4'],
-    [2.6, 3.9, '#7cc2ec'],
-    [-6.6, 0.2, '#f28a2a'],
-    [6.6, -0.2, '#e87bb0'],
-    [-1.4, -2.5, '#f2b828'],
-    [1.5, -2.8, '#e56a9c'],
-    [-6.2, 4.4, '#4a98d2'],
-    [6.2, 4.1, '#f2b828'],
-    [0.8, 2.8, '#e56a9c'],
-    [-3.1, -5.2, '#f28a28'],
-  ];
-
-  for (const [fx, fz, col] of flowerSpecs) {
-    const f = new THREE.Group();
-    f.position.set(fx, 0.04, fz);
-    const stem = sh(
-      new THREE.Mesh(new THREE.CylinderGeometry(0.03, 0.035, 0.36, 6), yarn('#4ca644', 1, 1))
-    );
-    stem.position.y = 0.18;
-    f.add(stem);
-    ell(f, '#58b44c', [0.09, 0.14, 0], [0.1, 0.03, 0.06], [0, 0, 0.3]);
-    ell(f, '#f6e7b8', [0, 0.38, 0], 0.08);
-    for (let p = 0; p < 5; p++) {
-      const a = (p * Math.PI * 2) / 5;
-      ell(f, col, [Math.cos(a) * 0.11, 0.37, Math.sin(a) * 0.11], 0.065);
-    }
-    scene.add(f);
-  }
-
-  // Cute spotted crochet toadstool mushrooms
-  const mushroomSpots: Array<[number, number, number]> = [
-    [-1.35, 0.85, 1.0],
-    [1.3, 0.9, 0.85],
-    [-2.4, -4.6, 0.9],
-    [2.3, -4.4, 1.0],
-    [-6.5, 3.2, 0.85],
-    [6.3, 1.2, 0.95],
-  ];
-
-  for (const [mx, mz, sc] of mushroomSpots) {
-    const m = new THREE.Group();
-    m.position.set(mx, 0.04, mz);
-    m.scale.setScalar(sc);
-    const stem = sh(
-      new THREE.Mesh(new THREE.CylinderGeometry(0.11, 0.14, 0.3, 12), yarn('#f6ecd6', 2, 1))
-    );
-    stem.position.y = 0.15;
-    m.add(stem);
-    ell(m, '#d63c2a', [0, 0.34, 0], [0.28, 0.16, 0.28]);
-    ell(m, '#fbf6ea', [0.14, 0.41, 0.1], 0.055);
-    ell(m, '#fbf6ea', [-0.12, 0.42, -0.09], 0.05);
-    ell(m, '#fbf6ea', [0.02, 0.47, -0.11], 0.045);
-    scene.add(m);
-  }
-}
-
 function buildPartyStage(
   scene: THREE.Scene,
   partyBulbMats: THREE.MeshStandardMaterial[],
@@ -584,15 +492,31 @@ export function createCentralPark(scene: THREE.Scene): ParkRig {
   const partyBulbMats: THREE.MeshStandardMaterial[] = [];
   const partySpotLights: THREE.PointLight[] = [];
   const treeLanternMats: THREE.MeshStandardMaterial[] = [];
+  const toggleGroups: Partial<Record<PropKey, THREE.Group>> = {};
 
+  const makeSlot = (key: PropKey): THREE.Group => {
+    const grp = new THREE.Group();
+    grp.visible = false; // Stored by default — center keeps only tree + duck pond!
+    scene.add(grp);
+    toggleGroups[key] = grp;
+    return grp;
+  };
+
+  // Always visible core park landmarks: giant crochet tree + duck pond
   buildGiantCrochetTree(scene, treeLanternMats);
   buildDuckPond(scene, ducks);
-  buildSwingSet(scene, swingPivots);
-  buildSlide(scene);
-  const seesawPlank = buildSeesaw(scene);
-  buildFountain(scene, fountainDrops);
-  buildParkBenchesAndDecor(scene);
-  buildPartyStage(scene, partyBulbMats, partySpotLights);
+
+  // Stored (non-deleted) modular groups ready to turn on anytime
+  buildSwingSet(makeSlot('swings') as unknown as THREE.Scene, swingPivots);
+  buildSlide(makeSlot('slide') as unknown as THREE.Scene);
+  const seesawPlank = buildSeesaw(makeSlot('seesaw') as unknown as THREE.Scene);
+  buildFountain(makeSlot('fountain') as unknown as THREE.Scene, fountainDrops);
+  buildParkBenchesAndDecorSplit(
+    makeSlot('benches'),
+    makeSlot('flowers'),
+    makeSlot('mushrooms')
+  );
+  buildPartyStage(makeSlot('stage') as unknown as THREE.Scene, partyBulbMats, partySpotLights);
 
   return {
     ducks,
@@ -602,7 +526,93 @@ export function createCentralPark(scene: THREE.Scene): ParkRig {
     partyBulbMats,
     partySpotLights,
     treeLanternMats,
+    toggleGroups,
   };
+}
+
+function buildParkBenchesAndDecorSplit(
+  benchesGrp: THREE.Group,
+  flowersGrp: THREE.Group,
+  mushroomsGrp: THREE.Group
+) {
+  const woodMat = woodMaterial('#8b5932', 0.72);
+  const legMat = woodMaterial('#4f331d', 0.8);
+
+  const addBench = (x: number, z: number, rotY: number) => {
+    const b = new THREE.Group();
+    b.position.set(x, 0.04, z);
+    b.rotation.y = rotY;
+    const seat = sh(new THREE.Mesh(new THREE.BoxGeometry(1.45, 0.09, 0.46), woodMat));
+    seat.position.y = 0.36;
+    const back = sh(new THREE.Mesh(new THREE.BoxGeometry(1.45, 0.38, 0.08), woodMat));
+    back.position.set(0, 0.62, -0.2);
+    back.rotation.x = -0.15;
+    b.add(seat, back);
+    for (const sx of [-0.58, 0.58]) {
+      for (const sz of [-0.16, 0.16]) {
+        const leg = sh(new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.36, 0.08), legMat));
+        leg.position.set(sx, 0.18, sz);
+        b.add(leg);
+      }
+      const arm = sh(new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.08, 0.46), legMat));
+      arm.position.set(sx, 0.52, -0.02);
+      b.add(arm);
+    }
+    benchesGrp.add(b);
+  };
+  addBench(-1.6, 2.5, 0.85);
+  addBench(2.1, -0.2, -1.2);
+
+  const flowerSpecs: Array<[number, number, string]> = [
+    [-2.2, -0.4, '#f2b828'],
+    [1.9, -1.9, '#e56a9c'],
+    [-2.6, 4.3, '#f4a0b4'],
+    [2.6, 3.9, '#57bdf5'],
+    [-6.6, 0.2, '#f28a2a'],
+    [6.6, -0.2, '#e87bb0'],
+    [-1.4, -2.5, '#f2b828'],
+    [1.5, -2.8, '#e56a9c'],
+    [-6.2, 4.4, '#4a98d2'],
+    [6.2, 4.1, '#f2b828'],
+    [0.8, 2.8, '#e56a9c'],
+    [-3.1, -5.2, '#f28a28'],
+  ];
+  for (const [fx, fz, col] of flowerSpecs) {
+    const f = new THREE.Group();
+    f.position.set(fx, 0.04, fz);
+    const stem = sh(new THREE.Mesh(new THREE.CylinderGeometry(0.03, 0.035, 0.36, 6), yarn('#4ca644', 1, 1)));
+    stem.position.y = 0.18;
+    f.add(stem);
+    ell(f, '#58b44c', [0.09, 0.14, 0], [0.1, 0.03, 0.06], [0, 0, 0.3]);
+    ell(f, '#f6e7b8', [0, 0.38, 0], 0.08);
+    for (let p = 0; p < 5; p++) {
+      const a = (p * Math.PI * 2) / 5;
+      ell(f, col, [Math.cos(a) * 0.11, 0.37, Math.sin(a) * 0.11], 0.065);
+    }
+    flowersGrp.add(f);
+  }
+
+  const mushroomSpots: Array<[number, number, number]> = [
+    [-1.35, 0.85, 1.0],
+    [1.3, 0.9, 0.85],
+    [-2.4, -4.6, 0.9],
+    [2.3, -4.4, 1.0],
+    [-6.5, 3.2, 0.85],
+    [6.3, 1.2, 0.95],
+  ];
+  for (const [mx, mz, sc] of mushroomSpots) {
+    const m = new THREE.Group();
+    m.position.set(mx, 0.04, mz);
+    m.scale.setScalar(sc);
+    const stem = sh(new THREE.Mesh(new THREE.CylinderGeometry(0.11, 0.14, 0.3, 12), yarn('#f6ecd6', 2, 1)));
+    stem.position.y = 0.15;
+    m.add(stem);
+    ell(m, '#e33b27', [0, 0.34, 0], [0.28, 0.16, 0.28]);
+    ell(m, '#fbf6ea', [0.14, 0.41, 0.1], 0.055);
+    ell(m, '#fbf6ea', [-0.12, 0.42, -0.09], 0.05);
+    ell(m, '#fbf6ea', [0.02, 0.47, -0.11], 0.045);
+    mushroomsGrp.add(m);
+  }
 }
 
 export function updateParkAnimations(

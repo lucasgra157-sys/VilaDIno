@@ -7,7 +7,9 @@ class SoundEngine {
   private ensureContext(): AudioContext | null {
     if (typeof window === 'undefined') return null;
     if (!this.ctx) {
-      const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+      const AudioCtx =
+        window.AudioContext ||
+        (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
       if (AudioCtx) {
         this.ctx = new AudioCtx();
       }
@@ -39,6 +41,63 @@ class SoundEngine {
     gain.connect(ctx.destination);
     osc.start(now);
     osc.stop(now + 0.25);
+  }
+
+  playHorn() {
+    const ctx = this.ensureContext();
+    if (!ctx) return;
+    const now = ctx.currentTime;
+    // Playful double "bi-bi!" toy cart squeeze horn
+    [0, 0.16].forEach((offset, idx) => {
+      const osc1 = ctx.createOscillator();
+      const osc2 = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc1.type = 'triangle';
+      osc2.type = 'sine';
+      const f = idx === 0 ? 520 : 620;
+      osc1.frequency.setValueAtTime(f, now + offset);
+      osc2.frequency.setValueAtTime(f * 1.25, now + offset);
+      gain.gain.setValueAtTime(0.001, now + offset);
+      gain.gain.linearRampToValueAtTime(0.12, now + offset + 0.015);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + offset + 0.12);
+      osc1.connect(gain);
+      osc2.connect(gain);
+      gain.connect(ctx.destination);
+      osc1.start(now + offset);
+      osc2.start(now + offset);
+      osc1.stop(now + offset + 0.13);
+      osc2.stop(now + offset + 0.13);
+    });
+  }
+
+  playTrainToot() {
+    const ctx = this.ensureContext();
+    if (!ctx) return;
+    const now = ctx.currentTime;
+    // Friendly wooden whistle "pii-uí!"
+    const freqs = [
+      { t: 0, f: 659.25, dur: 0.22 },
+      { t: 0.26, f: 783.99, dur: 0.34 },
+    ];
+    for (const note of freqs) {
+      const osc = ctx.createOscillator();
+      const over = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = 'triangle';
+      over.type = 'sine';
+      osc.frequency.setValueAtTime(note.f, now + note.t);
+      over.frequency.setValueAtTime(note.f * 1.5, now + note.t);
+      gain.gain.setValueAtTime(0.001, now + note.t);
+      gain.gain.linearRampToValueAtTime(0.09, now + note.t + 0.025);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + note.t + note.dur);
+      osc.connect(gain);
+      over.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start(now + note.t);
+      over.start(now + note.t);
+      osc.stop(now + note.t + note.dur + 0.02);
+      over.stop(now + note.t + note.dur + 0.02);
+    }
   }
 
   playPop() {
@@ -102,8 +161,10 @@ class SoundEngine {
       return;
     }
 
-    // Playful kids-channel C-major pentatonic marimba loop
-    const melody = [523.25, 659.25, 783.99, 659.25, 880.0, 783.99, 659.25, 587.33, 523.25, 587.33, 659.25, 783.99, 659.25, 587.33, 523.25, 392.0];
+    const melody = [
+      523.25, 659.25, 783.99, 659.25, 880.0, 783.99, 659.25, 587.33,
+      523.25, 587.33, 659.25, 783.99, 659.25, 587.33, 523.25, 392.0,
+    ];
     this.ensureContext();
     this.noteIndex = 0;
     this.playMarimbaNote(melody[0]);

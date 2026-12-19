@@ -3,22 +3,28 @@ import { StudioDock } from './components/StudioDock';
 import { VillageViewport } from './components/VillageViewport';
 import {
   createUniformDinoStates,
+  DEFAULT_PROP_VISIBILITY,
   DEFAULT_STORY_SCENES,
   DINO_MAP,
 } from './data/dinosaurs';
 import { soundEngine } from './three/sound';
 import {
+  CameraMotionId,
   CameraPresetId,
+  CameraTargetId,
+  CartConfig,
   DinoAction,
   DinoId,
   DinoLocation,
   DinoRuntimeCommand,
   LightingMood,
+  PropKey,
+  PropVisibilityMap,
   StoryScene,
   StudioController,
 } from './types/studio';
 
-const STORAGE_KEY = 'vila-croche-studio-scenes-v1';
+const STORAGE_KEY = 'vila-croche-studio-scenes-v3';
 
 function loadSavedScenes(): StoryScene[] {
   try {
@@ -27,7 +33,7 @@ function loadSavedScenes(): StoryScene[] {
     const parsed = JSON.parse(raw) as StoryScene[];
     if (Array.isArray(parsed) && parsed.length > 0) return parsed;
   } catch {
-    // Fallback to default storyboard
+    // Fallback to defaults
   }
   return DEFAULT_STORY_SCENES;
 }
@@ -42,13 +48,29 @@ export default function App() {
 
   const initialScene = scenes[0] ?? DEFAULT_STORY_SCENES[0];
 
-  const [selectedDinoId, setSelectedDinoId] = useState<DinoId>('tiranossauro');
+  const [selectedDinoId, setSelectedDinoId] = useState<DinoId>(
+    initialScene.focusDinoId ?? 'tiranossauro'
+  );
   const [dinoStates, setDinoStates] = useState<Record<DinoId, DinoRuntimeCommand>>(
     () => initialScene.dinoStates
   );
   const [activeCamera, setActiveCamera] = useState<CameraPresetId>(initialScene.cameraPreset);
+  const [activeTarget, setActiveTarget] = useState<CameraTargetId>(initialScene.cameraTarget);
+  const [activeMotion, setActiveMotion] = useState<CameraMotionId>(initialScene.cameraMotion);
   const [mood, setMood] = useState<LightingMood>(initialScene.mood);
   const [partyLights, setPartyLights] = useState<boolean>(initialScene.partyLights);
+
+  const [cartConfig, setCartConfig] = useState<CartConfig>({
+    mode: initialScene.cartMode ?? 'off',
+    driverId: initialScene.focusDinoId ?? 'tiranossauro',
+    moving: true,
+    headlights: initialScene.cartHeadlights ?? false,
+  });
+  const [trainRunning, setTrainRunning] = useState<boolean>(initialScene.trainRunning ?? false);
+  const [visibleProps, setVisibleProps] = useState<PropVisibilityMap>(() => ({
+    ...DEFAULT_PROP_VISIBILITY,
+    ...(initialScene.visibleProps ?? {}),
+  }));
 
   const [collapsed, setCollapsed] = useState(false);
   const [isPlayingStory, setIsPlayingStory] = useState(false);
@@ -61,14 +83,14 @@ export default function App() {
     try {
       localStorage.setItem(STORAGE_KEY, JSON.stringify(scenes));
     } catch {
-      // Ignore storage quota errors
+      // Ignore storage quota issues
     }
   }, [scenes]);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       const target = e.target as HTMLElement | null;
-      if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA')) return;
+      if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.tagName === 'SELECT')) return;
       if (e.key.toLowerCase() === 'h') {
         setCollapsed((prev) => !prev);
       }
@@ -93,10 +115,36 @@ export default function App() {
     setMood(scene.mood);
     setPartyLights(scene.partyLights);
     setActiveCamera(scene.cameraPreset);
-    studioRef.current?.focusCamera(scene.cameraPreset, scene.focusDinoId);
+    setActiveTarget(scene.cameraTarget);
+    setActiveMotion(scene.cameraMotion);
+    if (scene.focusDinoId) {
+      setSelectedDinoId(scene.focusDinoId);
+    }
+    if (scene.cartMode !== undefined || scene.cartHeadlights !== undefined) {
+      setCartConfig((prev) => ({
+        ...prev,
+        mode: scene.cartMode ?? prev.mode,
+        headlights: scene.cartHeadlights ?? prev.headlights,
+        driverId: scene.focusDinoId ?? prev.driverId,
+      }));
+    }
+    if (scene.trainRunning !== undefined) {
+      setTrainRunning(scene.trainRunning);
+    }
+    setVisibleProps({
+      ...DEFAULT_PROP_VISIBILITY,
+      ...(scene.visibleProps ?? {}),
+    });
+    studioRef.current?.applyCameraSpec({
+      preset: scene.cameraPreset,
+      target: scene.cameraTarget,
+      motion: scene.cameraMotion,
+      hardCut: scene.hardCut,
+      durationSec: scene.durationSec,
+      dinoId: scene.focusDinoId,
+    });
   }, []);
 
-  // Storyboard automatic playback timer
   useEffect(() => {
     if (!isPlayingStory) return;
     const currentIndex = scenes.findIndex((s) => s.id === activeSceneId);
@@ -114,24 +162,75 @@ export default function App() {
   const handleSelectDino = useCallback(
     (id: DinoId) => {
       setSelectedDinoId(id);
-      if (activeCamera === 'focus-dino') {
-        studioRef.current?.focusCamera('focus-dino', id);
+      setCartConfig((prev) => ({ ...prev, driverId: id }));
+      if (activeCamera === 'foco-dino' || activeCamera === 'casa-porta') {
+        studioRef.current?.applyCameraSpec({
+          preset: activeCamera,
+          target: activeTarget,
+          motion: activeMotion,
+          hardCut: false,
+          durationSec: 5,
+          dinoId: id,
+        });
       }
     },
-    [activeCamera]
+    [activeCamera, activeTarget, activeMotion]
   );
 
-  const handleSelectCamera = useCallback(
-    (preset: CameraPresetId) => {
+  const handleApplyCameraPreset = useCallback(
+    (preset: CameraPresetId, motion?: CameraMotionId, hardCut = false) => {
+      const nextMotion = motion ?? activeMotion;
       setActiveCamera(preset);
-      studioRef.current?.focusCamera(preset, selectedDinoId);
+      setActiveMotion(nextMotion);
+      studioRef.current?.applyCameraSpec({
+        preset,
+        target: activeTarget,
+        motion: nextMotion,
+        hardCut,
+        durationSec: 6,
+        dinoId: selectedDinoId,
+      });
       soundEngine.playPop();
     },
-    [selectedDinoId]
+    [activeMotion, activeTarget, selectedDinoId]
+  );
+
+  const handleChangeCameraTarget = useCallback(
+    (target: CameraTargetId) => {
+      setActiveTarget(target);
+      studioRef.current?.applyCameraSpec({
+        preset: activeCamera,
+        target,
+        motion: activeMotion,
+        hardCut: false,
+        durationSec: 6,
+        dinoId: selectedDinoId,
+      });
+    },
+    [activeCamera, activeMotion, selectedDinoId]
+  );
+
+  const handleChangeCameraMotion = useCallback(
+    (motion: CameraMotionId) => {
+      setActiveMotion(motion);
+      studioRef.current?.applyCameraSpec({
+        preset: activeCamera,
+        target: activeTarget,
+        motion,
+        hardCut: false,
+        durationSec: 6,
+        dinoId: selectedDinoId,
+      });
+    },
+    [activeCamera, activeTarget, selectedDinoId]
   );
 
   const handleUpdateDinoCommand = useCallback(
     (id: DinoId, patch: Partial<DinoRuntimeCommand>) => {
+      // Release dino from cart if explicitly commanded to walk somewhere else
+      if (patch.location && cartConfig.mode !== 'off' && cartConfig.driverId === id) {
+        setCartConfig((prev) => ({ ...prev, mode: 'off' }));
+      }
       setDinoStates((prev) => ({
         ...prev,
         [id]: {
@@ -141,22 +240,39 @@ export default function App() {
       }));
       studioRef.current?.triggerBounce(id);
     },
-    []
+    [cartConfig]
   );
 
   const handleApplyAllDinos = useCallback((action: DinoAction, location: DinoLocation) => {
+    setCartConfig((prev) => ({ ...prev, mode: 'off' }));
     setDinoStates(createUniformDinoStates(action, location));
     soundEngine.playPop();
     if (location === 'stage') {
+      setVisibleProps((prev) => ({ ...prev, stage: true }));
       setPartyLights(true);
-      setActiveCamera('stage');
-      studioRef.current?.focusCamera('stage');
+      setActiveCamera('palco-festa');
+      studioRef.current?.applyCameraSpec({
+        preset: 'palco-festa',
+        target: 'palco',
+        motion: 'aproximar',
+        durationSec: 6,
+      });
     } else if (location === 'park') {
-      setActiveCamera('park');
-      studioRef.current?.focusCamera('park');
+      setActiveCamera('geral-parque');
+      studioRef.current?.applyCameraSpec({
+        preset: 'geral-parque',
+        target: 'parque',
+        motion: 'orbitar',
+        durationSec: 6,
+      });
     } else if (location === 'home') {
-      setActiveCamera('overview');
-      studioRef.current?.focusCamera('overview');
+      setActiveCamera('vila-aberta');
+      studioRef.current?.applyCameraSpec({
+        preset: 'vila-aberta',
+        target: 'vila',
+        motion: 'descer',
+        durationSec: 6,
+      });
     }
   }, []);
 
@@ -176,25 +292,42 @@ export default function App() {
     const newScene: StoryScene = {
       id: newId,
       title: `Cena ${scenes.length + 1}`,
-      subtitle: 'Nova cena da historinha na Vila Crochê!',
+      subtitle: 'Nova cena na Vila Crochê — Incrível Mente Mirim!',
       durationSec: 6,
       cameraPreset: activeCamera,
+      cameraTarget: activeTarget,
+      cameraMotion: activeMotion,
+      hardCut: false,
       focusDinoId: selectedDinoId,
       mood,
       partyLights,
+      cartMode: cartConfig.mode,
+      cartHeadlights: cartConfig.headlights,
+      trainRunning,
+      visibleProps: { ...visibleProps },
       dinoStates: { ...dinoStates },
     };
     setScenes((prev) => [...prev, newScene]);
     setActiveSceneId(newId);
     flashNotice('Nova cena adicionada ao roteiro');
-  }, [scenes.length, activeCamera, selectedDinoId, mood, partyLights, dinoStates, flashNotice]);
+  }, [
+    scenes.length,
+    activeCamera,
+    activeTarget,
+    activeMotion,
+    selectedDinoId,
+    mood,
+    partyLights,
+    cartConfig,
+    trainRunning,
+    visibleProps,
+    dinoStates,
+    flashNotice,
+  ]);
 
-  const handleUpdateSceneText = useCallback(
-    (sceneId: string, patch: { title?: string; subtitle?: string; durationSec?: number }) => {
-      setScenes((prev) => prev.map((sc) => (sc.id === sceneId ? { ...sc, ...patch } : sc)));
-    },
-    []
-  );
+  const handleUpdateScene = useCallback((sceneId: string, patch: Partial<StoryScene>) => {
+    setScenes((prev) => prev.map((sc) => (sc.id === sceneId ? { ...sc, ...patch } : sc)));
+  }, []);
 
   const handleSaveCurrentToScene = useCallback(
     (sceneId: string) => {
@@ -204,18 +337,36 @@ export default function App() {
             ? {
                 ...sc,
                 cameraPreset: activeCamera,
+                cameraTarget: activeTarget,
+                cameraMotion: activeMotion,
                 focusDinoId: selectedDinoId,
                 mood,
                 partyLights,
+                cartMode: cartConfig.mode,
+                cartHeadlights: cartConfig.headlights,
+                trainRunning,
+                visibleProps: { ...visibleProps },
                 dinoStates: { ...dinoStates },
               }
             : sc
         )
       );
       soundEngine.playPop();
-      flashNotice('Poses, câmera e luz salvas nesta cena');
+      flashNotice('Poses, câmera, objetos e veículos salvos nesta cena');
     },
-    [activeCamera, selectedDinoId, mood, partyLights, dinoStates, flashNotice]
+    [
+      activeCamera,
+      activeTarget,
+      activeMotion,
+      selectedDinoId,
+      mood,
+      partyLights,
+      cartConfig,
+      trainRunning,
+      visibleProps,
+      dinoStates,
+      flashNotice,
+    ]
   );
 
   const handleDeleteScene = useCallback(
@@ -245,10 +396,10 @@ export default function App() {
     if (!dataUrl) return;
     const link = document.createElement('a');
     link.href = dataUrl;
-    link.download = `vila-croche-cena-${Date.now()}.png`;
+    link.download = `vila-croche-mente-mirim-${Date.now()}.png`;
     link.click();
     soundEngine.playPop();
-    flashNotice('Foto PNG salva para o seu canal');
+    flashNotice('Foto PNG salva (com cor realçada no canvas)');
   }, [flashNotice]);
 
   const handleToggleRecord = useCallback(() => {
@@ -258,13 +409,12 @@ export default function App() {
       return;
     }
 
-    const canvas = studioRef.current?.getCanvas();
-    if (!canvas || typeof canvas.captureStream !== 'function' || typeof MediaRecorder === 'undefined') {
+    const stream = studioRef.current?.getCompositeStream(30);
+    if (!stream || typeof MediaRecorder === 'undefined') {
       flashNotice('Gravação direta não suportada neste navegador');
       return;
     }
 
-    const stream = canvas.captureStream(30);
     const mimeType = MediaRecorder.isTypeSupported('video/webm;codecs=vp9')
       ? 'video/webm;codecs=vp9'
       : 'video/webm';
@@ -280,42 +430,120 @@ export default function App() {
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
       a.href = url;
-      a.download = `vila-croche-episodio-${Date.now()}.webm`;
+      a.download = `incrivel-mente-mirim-vila-${Date.now()}.webm`;
       a.click();
       window.setTimeout(() => URL.revokeObjectURL(url), 5000);
-      flashNotice('Vídeo WebM salvo com sucesso');
+      flashNotice('Vídeo WebM salvo com saturação extra na gravação');
     };
 
     recorderRef.current = recorder;
     recorder.start(250);
     setIsRecording(true);
-    flashNotice('Gravando vídeo da cena em 30 fps');
+    flashNotice('Gravando vídeo (30 fps · saturação no canvas)');
   }, [isRecording, flashNotice]);
+
+  const handleToggleProp = useCallback((key: PropKey) => {
+    setVisibleProps((prev) => {
+      const nextVal = !prev[key];
+      if (!nextVal && key === 'cart') {
+        setCartConfig((c) => ({ ...c, mode: 'off' }));
+      }
+      if (!nextVal && key === 'train') {
+        setTrainRunning(false);
+      }
+      return { ...prev, [key]: nextVal };
+    });
+    soundEngine.playPop();
+  }, []);
+
+  const handleApplyPropPreset = useCallback(
+    (preset: 'clean' | 'park' | 'party' | 'all') => {
+      if (preset === 'clean') {
+        setVisibleProps({ ...DEFAULT_PROP_VISIBILITY });
+        setCartConfig((c) => ({ ...c, mode: 'off' }));
+        setTrainRunning(false);
+        flashNotice('Centro limpo: só a árvore e o lago de patinhos');
+      } else if (preset === 'park') {
+        setVisibleProps({
+          ...DEFAULT_PROP_VISIBILITY,
+          swings: true,
+          slide: true,
+          seesaw: true,
+          fountain: true,
+          benches: true,
+          flowers: true,
+          mushrooms: true,
+          ball: true,
+          ballPit: true,
+          bridge: true,
+        });
+        flashNotice('Objetos do parque central exibidos');
+      } else if (preset === 'party') {
+        setVisibleProps({
+          ...DEFAULT_PROP_VISIBILITY,
+          stage: true,
+          cake: true,
+          gift: true,
+          balloons: true,
+          lanterns: true,
+          kite: true,
+        });
+        flashNotice('Objetos de festa exibidos');
+      } else {
+        const allOn = { ...DEFAULT_PROP_VISIBILITY };
+        (Object.keys(allOn) as PropKey[]).forEach((k) => {
+          allOn[k] = true;
+        });
+        setVisibleProps(allOn);
+        flashNotice('Todos os objetos guardados estão visíveis');
+      }
+      soundEngine.playPop();
+    },
+    [flashNotice]
+  );
+
+  const handleUpdateCartConfig = useCallback((patch: Partial<CartConfig>) => {
+    if (patch.mode === 'push' || patch.mode === 'ride' || patch.headlights === true || patch.moving === true) {
+      setVisibleProps((prev) => (prev.cart ? prev : { ...prev, cart: true }));
+    }
+    setCartConfig((prev) => ({ ...prev, ...patch }));
+  }, []);
+
+  const handleToggleTrain = useCallback(() => {
+    setTrainRunning((r) => {
+      const next = !r;
+      if (next) {
+        setVisibleProps((prev) => (prev.train ? prev : { ...prev, train: true }));
+      }
+      return next;
+    });
+  }, []);
 
   const activeScene = scenes.find((s) => s.id === activeSceneId) ?? scenes[0];
   const selectedDino = DINO_MAP[selectedDinoId];
 
   return (
     <div className="relative h-screen w-screen overflow-hidden bg-[#2b1e15]">
-      {/* Isolated Full-Viewport 3D Canvas */}
       <VillageViewport
         ref={studioRef}
         selectedDinoId={selectedDinoId}
         dinoStates={dinoStates}
         mood={mood}
         partyLights={partyLights}
+        cartConfig={cartConfig}
+        trainRunning={trainRunning}
+        visibleProps={visibleProps}
         onSelectDino={handleSelectDino}
       />
 
-      {/* Minimal Top-Left Studio Header (no pills, no backdrop blur) */}
       <header className="pointer-events-none fixed top-4 left-4 z-10 max-w-md rounded-xl border border-[#d6be96]/30 bg-[#291c14]/92 px-4 py-2.5 text-[#fbf2e1] shadow-lg">
         <h1 className="font-display text-lg font-semibold leading-tight tracking-tight text-balance">
-          Vila Crochê — Estúdio Kids
+          Vila Crochê — Incrível Mente Mirim
         </h1>
         <p className="mt-0.5 text-xs text-[#d6be96]">
-          <span>12 casas e parque na mesa</span>
+          <span>Protagonista: {selectedDino.name}</span>
           <span aria-hidden="true"> · </span>
-          <span>Selecionado: {selectedDino.name}</span>
+          <span>Plano: {activeCamera}</span>
           {isRecording && (
             <>
               <span aria-hidden="true"> · </span>
@@ -325,18 +553,16 @@ export default function App() {
         </p>
       </header>
 
-      {/* Brief Save/Capture Notification */}
       {notice && (
         <div className="pointer-events-none fixed top-4 right-4 z-20 rounded-lg border border-[#e9b644]/50 bg-[#291c14]/95 px-3.5 py-2 text-xs font-semibold text-[#f9ebd2] shadow-lg">
           {notice}
         </div>
       )}
 
-      {/* Kids Storybook Subtitle Bar */}
       {showSubtitles && activeScene?.subtitle && (
         <div
-          className={`pointer-events-none fixed left-1/2 z-10 w-[min(680px,90vw)] -translate-x-1/2 rounded-xl border border-[#e7cf9e]/35 bg-[#291c14]/92 px-5 py-2.5 text-center shadow-lg transition-all duration-200 ${
-            collapsed ? 'bottom-12' : 'bottom-[152px]'
+          className={`pointer-events-none fixed left-1/2 z-10 w-[min(700px,90vw)] -translate-x-1/2 rounded-xl border border-[#e7cf9e]/35 bg-[#291c14]/92 px-5 py-2.5 text-center shadow-lg transition-all duration-200 ${
+            collapsed ? 'bottom-12' : 'bottom-[178px]'
           }`}
         >
           <p className="text-sm font-semibold leading-snug text-[#fff6e3] text-balance">
@@ -345,7 +571,6 @@ export default function App() {
         </div>
       )}
 
-      {/* Collapsible Unified Bottom Control Dock */}
       <StudioDock
         collapsed={collapsed}
         onToggleCollapse={() => setCollapsed((prev) => !prev)}
@@ -355,11 +580,24 @@ export default function App() {
         onUpdateDinoCommand={handleUpdateDinoCommand}
         onApplyAllDinos={handleApplyAllDinos}
         activeCamera={activeCamera}
-        onSelectCamera={handleSelectCamera}
+        activeTarget={activeTarget}
+        activeMotion={activeMotion}
+        onApplyCameraPreset={handleApplyCameraPreset}
+        onChangeCameraTarget={handleChangeCameraTarget}
+        onChangeCameraMotion={handleChangeCameraMotion}
         mood={mood}
         onChangeMood={setMood}
         partyLights={partyLights}
         onTogglePartyLights={() => setPartyLights((p) => !p)}
+        cartConfig={cartConfig}
+        onUpdateCartConfig={handleUpdateCartConfig}
+        onHonkCart={() => {
+          setVisibleProps((prev) => (prev.cart ? prev : { ...prev, cart: true }));
+          studioRef.current?.honkCart();
+        }}
+        trainRunning={trainRunning}
+        onToggleTrain={handleToggleTrain}
+        onTootTrain={() => studioRef.current?.tootTrain()}
         musicEnabled={musicEnabled}
         onToggleMusic={handleToggleMusic}
         showSubtitles={showSubtitles}
@@ -371,11 +609,14 @@ export default function App() {
         onSelectScene={handleSelectScene}
         onTogglePlayStory={() => setIsPlayingStory((p) => !p)}
         onAddScene={handleAddScene}
-        onUpdateSceneText={handleUpdateSceneText}
+        onUpdateScene={handleUpdateScene}
         onSaveCurrentToScene={handleSaveCurrentToScene}
         onDeleteScene={handleDeleteScene}
         onTakeSnapshot={handleTakeSnapshot}
         onToggleRecord={handleToggleRecord}
+        visibleProps={visibleProps}
+        onToggleProp={handleToggleProp}
+        onApplyPropPreset={handleApplyPropPreset}
       />
     </div>
   );

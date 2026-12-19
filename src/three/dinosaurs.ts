@@ -15,6 +15,7 @@ import {
   teeth,
   yarn,
 } from './materials';
+import { buildSafePath, Waypoint } from './navigation';
 
 export interface DinoActor {
   id: DinoId;
@@ -34,6 +35,7 @@ export interface DinoActor {
   currentY: number;
   currentZ: number;
   currentRotY: number;
+  waypoints: Waypoint[];
   head: THREE.Group | null;
   tails: THREE.Group[];
   necks: THREE.Group[];
@@ -855,6 +857,7 @@ export function createAllDinosaurs(scene: THREE.Scene): DinoActor[] {
       currentY: pose.y,
       currentZ: pose.z,
       currentRotY: pose.rotY,
+      waypoints: [],
       head: null,
       tails: [],
       necks: [],
@@ -882,40 +885,109 @@ function lerpAngle(current: number, target: number, alpha: number): number {
   return current + diff * alpha;
 }
 
+export function assignActorLocation(
+  actor: DinoActor,
+  location: DinoLocation
+) {
+  if (actor.location === location) return;
+  actor.location = location;
+  const pose = getLocationPose(actor.index, location);
+  actor.targetX = pose.x;
+  actor.targetY = pose.y;
+  actor.targetZ = pose.z;
+  actor.targetRotY = pose.rotY;
+  actor.waypoints = buildSafePath(
+    actor.index,
+    actor.currentX,
+    actor.currentY,
+    actor.currentZ,
+    location,
+    pose
+  );
+}
+
+const _cartWorldPos = new THREE.Vector3();
+
 export function updateDinoActors(
   actors: DinoActor[],
   dt: number,
   t: number,
   selectedId: DinoId | null,
-  reduceMotion: boolean
+  reduceMotion: boolean,
+  cartBind?: {
+    mode: 'off' | 'push' | 'ride';
+    driverId: DinoId;
+    seatAnchor: THREE.Object3D;
+    pushAnchor: THREE.Object3D;
+    cartYaw: number;
+  }
 ) {
   const m = reduceMotion ? 0 : 1;
-  const moveAlpha = 1 - Math.exp(-4.2 * dt);
+  const walkSpeed = 4.6;
+  const rotAlpha = 1 - Math.exp(-6.5 * dt);
 
   for (const d of actors) {
     d.excite = Math.max(0, d.excite - dt * 0.85);
     d.selectionRing.visible = d.id === selectedId;
 
-    const dx = d.targetX - d.currentX;
-    const dz = d.targetZ - d.currentZ;
-    const dist = Math.hypot(dx, dz);
+    const isCartBound =
+      cartBind && cartBind.mode !== 'off' && cartBind.driverId === d.id;
 
-    if (dist > 0.08) {
-      const walkYaw = Math.atan2(dx, dz);
-      d.currentX = THREE.MathUtils.lerp(d.currentX, d.targetX, moveAlpha);
-      d.currentZ = THREE.MathUtils.lerp(d.currentZ, d.targetZ, moveAlpha);
-      d.currentY = THREE.MathUtils.lerp(d.currentY, d.targetY, moveAlpha);
-      d.currentRotY = lerpAngle(d.currentRotY, walkYaw, moveAlpha * 1.4);
+    let moving = false;
+
+    if (isCartBound && cartBind) {
+      const anchor = cartBind.mode === 'ride' ? cartBind.seatAnchor : cartBind.pushAnchor;
+      anchor.getWorldPosition(_cartWorldPos);
+      // Smoothly glue driver to the cart seat/handle without teleport snapping abruptly
+      d.currentX = _cartWorldPos.x;
+      d.currentY = _cartWorldPos.y;
+      d.currentZ = _cartWorldPos.z;
+      d.currentRotY = cartBind.cartYaw;
+      d.waypoints.length = 0;
+      moving = cartBind.mode === 'push';
+    } else if (d.waypoints.length > 0) {
+      const wp = d.waypoints[0];
+      const dx = wp.x - d.currentX;
+      const dz = wp.z - d.currentZ;
+      const dist = Math.hypot(dx, dz);
+      const step = walkSpeed * dt;
+
+      if (dist <= Math.max(0.16, step)) {
+        d.currentX = wp.x;
+        d.currentZ = wp.z;
+        d.currentY = wp.y;
+        d.waypoints.shift();
+      } else {
+        d.currentX += (dx / dist) * step;
+        d.currentZ += (dz / dist) * step;
+        d.currentY = THREE.MathUtils.lerp(d.currentY, wp.y, 1 - Math.exp(-8 * dt));
+        const walkYaw = Math.atan2(dx, dz);
+        d.currentRotY = lerpAngle(d.currentRotY, walkYaw, rotAlpha);
+        moving = true;
+      }
     } else {
-      d.currentX = d.targetX;
-      d.currentZ = d.targetZ;
-      d.currentY = THREE.MathUtils.lerp(d.currentY, d.targetY, moveAlpha);
-      d.currentRotY = lerpAngle(d.currentRotY, d.targetRotY, moveAlpha);
+      const dx = d.targetX - d.currentX;
+      const dz = d.targetZ - d.currentZ;
+      const dist = Math.hypot(dx, dz);
+      if (dist > 0.1) {
+        const step = walkSpeed * dt;
+        d.currentX += (dx / dist) * Math.min(step, dist);
+        d.currentZ += (dz / dist) * Math.min(step, dist);
+        d.currentY = THREE.MathUtils.lerp(d.currentY, d.targetY, rotAlpha);
+        d.currentRotY = lerpAngle(d.currentRotY, Math.atan2(dx, dz), rotAlpha);
+        moving = true;
+      } else {
+        d.currentX = d.targetX;
+        d.currentZ = d.targetZ;
+        d.currentY = THREE.MathUtils.lerp(d.currentY, d.targetY, rotAlpha);
+        d.currentRotY = lerpAngle(d.currentRotY, d.targetRotY, rotAlpha);
+      }
     }
 
     const ph = d.phase;
     const k = d.excite;
-    const movingHop = dist > 0.12 ? Math.abs(Math.sin(t * 11 + ph)) * 0.24 * m : 0;
+    const ridingCart = isCartBound && cartBind?.mode === 'ride';
+    const movingHop = moving ? Math.abs(Math.sin(t * 11 + ph)) * 0.22 * m : 0;
 
     let actionHop = 0;
     let actionRotY = 0;
@@ -955,12 +1027,19 @@ export function updateDinoActors(
     }
 
     const exciteHop = Math.abs(Math.sin(t * 10 + ph)) * 0.42 * k;
-    d.group.position.set(d.currentX, d.currentY + movingHop + actionHop + exciteHop, d.currentZ);
-    d.group.rotation.y = d.currentRotY + actionRotY + Math.sin(t * 13) * 0.14 * k;
-    d.group.rotation.z = actionTiltZ;
+    const scaleMult = ridingCart ? 0.72 : 1.0;
+    d.group.position.set(
+      d.currentX,
+      d.currentY + (ridingCart ? 0.03 : movingHop + actionHop) + exciteHop,
+      d.currentZ
+    );
+    d.group.rotation.y =
+      d.currentRotY + (ridingCart ? 0 : actionRotY) + Math.sin(t * 13) * 0.14 * k;
+    d.group.rotation.z = ridingCart ? 0 : actionTiltZ;
 
     const breathe = 1 + Math.sin(t * 1.6 + ph) * 0.015 * m;
-    d.group.scale.set(d.baseScale, d.baseScale * breathe, d.baseScale);
+    const finalScale = d.baseScale * scaleMult;
+    d.group.scale.set(finalScale, finalScale * breathe, finalScale);
 
     if (d.head) {
       d.head.rotation.x = Math.sin(t * 1.5 + ph) * 0.04 * m + Math.sin(t * 14) * 0.18 * k + headBob;
