@@ -1,6 +1,14 @@
 import * as THREE from 'three';
 import { DINOSAURS, getLocationPose } from '../data/dinosaurs';
-import { DinoAction, DinoId, DinoLocation } from '../types/studio';
+import {
+  DinoAction,
+  DinoEmotion,
+  DinoId,
+  DinoLocation,
+  LookTargetId,
+  NamedMarkId,
+  PropKey,
+} from '../types/studio';
 import {
   bands,
   chain,
@@ -15,7 +23,7 @@ import {
   teeth,
   yarn,
 } from './materials';
-import { buildSafePath, Waypoint } from './navigation';
+import { buildSafePath, getEpisodeMarkPose, Waypoint } from './navigation';
 
 export interface DinoActor {
   id: DinoId;
@@ -26,7 +34,12 @@ export interface DinoActor {
   phase: number;
   excite: number;
   action: DinoAction;
+  emotion: DinoEmotion;
+  lookTarget: LookTargetId | null;
+  actionDelaySec: number;
+  actionTimer: number;
   location: DinoLocation;
+  activeMark: NamedMarkId | null;
   targetX: number;
   targetY: number;
   targetZ: number;
@@ -41,6 +54,8 @@ export interface DinoActor {
   necks: THREE.Group[];
   wings: Array<{ g: THREE.Group; s: number; base: number }>;
   arms: Array<{ g: THREE.Object3D; s: number; baseZ: number }>;
+  eyes: Array<{ mesh: THREE.Object3D; baseY: number }>;
+  blinkTimer: number;
   selectionRing: THREE.Mesh;
 }
 
@@ -848,7 +863,12 @@ export function createAllDinosaurs(scene: THREE.Scene): DinoActor[] {
       phase: index * 0.65,
       excite: 0,
       action: 'idle',
+      emotion: 'neutro',
+      lookTarget: null,
+      actionDelaySec: 0,
+      actionTimer: 0,
       location: 'home',
+      activeMark: null,
       targetX: pose.x,
       targetY: pose.y,
       targetZ: pose.z,
@@ -863,6 +883,8 @@ export function createAllDinosaurs(scene: THREE.Scene): DinoActor[] {
       necks: [],
       wings: [],
       arms: [],
+      eyes: [],
+      blinkTimer: 1.4 + (index % 5) * 0.72,
       selectionRing,
     };
 
@@ -870,6 +892,12 @@ export function createAllDinosaurs(scene: THREE.Scene): DinoActor[] {
 
     group.traverse((obj) => {
       obj.userData.dinoId = palette.id;
+      if (obj.userData.isEye) {
+        actor.eyes.push({
+          mesh: obj,
+          baseY: typeof obj.userData.baseEyeScaleY === 'number' ? obj.userData.baseEyeScaleY : obj.scale.y,
+        });
+      }
     });
 
     scene.add(group);
@@ -889,6 +917,7 @@ export function assignActorLocation(
   actor: DinoActor,
   location: DinoLocation
 ) {
+  actor.activeMark = null;
   if (actor.location === location) return;
   actor.location = location;
   const pose = getLocationPose(actor.index, location);
@@ -902,6 +931,30 @@ export function assignActorLocation(
     actor.currentY,
     actor.currentZ,
     location,
+    pose
+  );
+}
+
+export function assignActorMark(
+  actor: DinoActor,
+  mark: NamedMarkId,
+  protagonistIndex: number,
+  objectKey?: PropKey
+) {
+  if (actor.activeMark === mark) return;
+  actor.activeMark = mark;
+  const pose = getEpisodeMarkPose(mark, actor.index, protagonistIndex, objectKey);
+  actor.location = pose.location;
+  actor.targetX = pose.x;
+  actor.targetY = pose.y;
+  actor.targetZ = pose.z;
+  actor.targetRotY = pose.rotY;
+  actor.waypoints = buildSafePath(
+    actor.index,
+    actor.currentX,
+    actor.currentY,
+    actor.currentZ,
+    pose.location,
     pose
   );
 }
@@ -920,25 +973,37 @@ export function updateDinoActors(
     seatAnchor: THREE.Object3D;
     pushAnchor: THREE.Object3D;
     cartYaw: number;
+  },
+  lookContext?: {
+    cameraPos: THREE.Vector3;
+    friendPos?: THREE.Vector3;
+    objectPos?: THREE.Vector3;
+    doorPos?: THREE.Vector3;
+    getAnchorPos?: (target: LookTargetId) => THREE.Vector3 | null;
   }
 ) {
   const m = reduceMotion ? 0 : 1;
-  const walkSpeed = 4.6;
-  const rotAlpha = 1 - Math.exp(-6.5 * dt);
+  const baseWalkSpeed = 4.6;
+  const rotAlpha = 1 - Math.exp(-6.8 * dt);
 
   for (const d of actors) {
     d.excite = Math.max(0, d.excite - dt * 0.85);
+    d.actionTimer += dt;
     d.selectionRing.visible = d.id === selectedId;
 
     const isCartBound =
       cartBind && cartBind.mode !== 'off' && cartBind.driverId === d.id;
+
+    // Speed modulation based on movement action
+    let walkSpeed = baseWalkSpeed;
+    if (d.action === 'correr-curto') walkSpeed = 6.2;
+    else if (d.action === 'andar-devagarinho' || d.action === 'andar-na-ponta') walkSpeed = 2.6;
 
     let moving = false;
 
     if (isCartBound && cartBind) {
       const anchor = cartBind.mode === 'ride' ? cartBind.seatAnchor : cartBind.pushAnchor;
       anchor.getWorldPosition(_cartWorldPos);
-      // Smoothly glue driver to the cart seat/handle without teleport snapping abruptly
       d.currentX = _cartWorldPos.x;
       d.currentY = _cartWorldPos.y;
       d.currentZ = _cartWorldPos.z;
@@ -987,44 +1052,242 @@ export function updateDinoActors(
     const ph = d.phase;
     const k = d.excite;
     const ridingCart = isCartBound && cartBind?.mode === 'ride';
+    const actActive = d.actionTimer >= d.actionDelaySec;
+    const at = Math.max(0, d.actionTimer - d.actionDelaySec);
     const movingHop = moving ? Math.abs(Math.sin(t * 11 + ph)) * 0.22 * m : 0;
 
+    // Amplified LIVING IDLE (readable at 1920x1080 without jitter!)
     let actionHop = 0;
-    let actionRotY = 0;
-    let actionTiltZ = 0;
-    let headBob = 0;
-    let tailSpeed = 1.8;
-    let tailAmp = 0.14;
-    let wingBoost = 0;
+    let actionRotY = Math.sin(t * 1.15 + ph) * 0.045 * m;
+    let actionTiltZ = Math.sin(t * 1.6 + ph) * 0.028 * m;
+    let actionTiltX = 0;
+    let headBob = Math.sin(t * 2.1 + ph) * 0.055 * m;
+    let headYawBias = Math.sin(t * 1.05 + ph) * 0.14 * m;
+    let headRoll = 0;
+    let tailSpeed = 2.4;
+    let tailAmp = 0.2;
+    let wingBoost = 0.04;
     let armWave = 0;
+    let eyeScaleBoost = 1.0;
+    let scaleYOffset = 0;
 
-    if (d.action === 'jump') {
-      actionHop = Math.abs(Math.sin(t * 6.5 + ph)) * 0.55 * m;
-      headBob = Math.sin(t * 6.5 + ph) * 0.12 * m;
-      tailSpeed = 6;
-      tailAmp = 0.24;
-    } else if (d.action === 'dance') {
-      actionHop = Math.abs(Math.sin(t * 7.2 + ph)) * 0.22 * m;
-      actionRotY = Math.sin(t * 4.5 + ph) * 0.35 * m;
-      actionTiltZ = Math.sin(t * 4.5 + ph) * 0.08 * m;
-      headBob = Math.sin(t * 9 + ph) * 0.15 * m;
-      tailSpeed = 8;
-      tailAmp = 0.3;
-      wingBoost = 0.28;
-      armWave = Math.sin(t * 9 + ph) * 0.55 * m;
-    } else if (d.action === 'wave') {
-      headBob = Math.sin(t * 3.5 + ph) * 0.12 * m;
-      actionRotY = Math.sin(t * 2.5 + ph) * 0.16 * m;
-      armWave = (0.6 + Math.sin(t * 8 + ph) * 0.45) * m;
-      tailSpeed = 3.6;
-      tailAmp = 0.22;
-    } else if (d.action === 'walk') {
-      actionHop = Math.abs(Math.sin(t * 8 + ph)) * 0.16 * m;
-      actionRotY = Math.sin(t * 4 + ph) * 0.18 * m;
-      actionTiltZ = Math.sin(t * 8 + ph) * 0.05 * m;
-      tailSpeed = 5;
-      tailAmp = 0.2;
+    const effAction = actActive ? d.action : 'idle';
+
+    switch (effAction) {
+      case 'jump':
+      case 'pular':
+        actionHop = Math.abs(Math.sin(t * 6.5 + ph)) * 0.56 * m;
+        headBob = Math.sin(t * 6.5 + ph) * 0.14 * m;
+        tailSpeed = 6;
+        tailAmp = 0.28;
+        break;
+      case 'alegria-pulinho': {
+        const beat = (at * 2.2) % 2.4;
+        actionHop = beat < 1.3 ? Math.abs(Math.sin(beat * Math.PI * 1.6)) * 0.42 * m : 0;
+        armWave = 0.6 * m;
+        tailSpeed = 7.5;
+        tailAmp = 0.34;
+        break;
+      }
+      case 'dance':
+      case 'dancinha':
+        actionHop = Math.abs(Math.sin(t * 7.2 + ph)) * 0.24 * m;
+        actionRotY = Math.sin(t * 4.5 + ph) * 0.38 * m;
+        actionTiltZ = Math.sin(t * 4.5 + ph) * 0.1 * m;
+        headBob = Math.sin(t * 9 + ph) * 0.15 * m;
+        tailSpeed = 8;
+        tailAmp = 0.34;
+        wingBoost = 0.3;
+        armWave = Math.sin(t * 9 + ph) * 0.58 * m;
+        break;
+      case 'comemorar-grupo':
+        actionHop = Math.abs(Math.sin(t * 7.8 + ph * 1.5)) * 0.48 * m;
+        actionRotY = Math.sin(t * 5.2 + ph) * 0.26 * m;
+        armWave = (0.75 + Math.sin(t * 11 + ph) * 0.42) * m;
+        tailSpeed = 9;
+        tailAmp = 0.36;
+        wingBoost = 0.35;
+        break;
+      case 'wave':
+      case 'acenar':
+      case 'chamar':
+        headBob = Math.sin(t * 3.5 + ph) * 0.12 * m;
+        actionRotY = Math.sin(t * 2.5 + ph) * 0.16 * m;
+        armWave = (0.68 + Math.sin(t * 8.5 + ph) * 0.48) * m;
+        tailSpeed = 4.2;
+        tailAmp = 0.25;
+        break;
+      case 'walk':
+      case 'andar-alegre':
+      case 'desfile':
+        actionHop = Math.abs(Math.sin(t * 8 + ph)) * 0.18 * m;
+        actionRotY = Math.sin(t * 4 + ph) * 0.16 * m;
+        actionTiltZ = Math.sin(t * 8 + ph) * 0.06 * m;
+        tailSpeed = 5;
+        tailAmp = 0.24;
+        break;
+      case 'correr-curto':
+        actionHop = Math.abs(Math.sin(t * 12 + ph)) * 0.26 * m;
+        actionTiltX = 0.16 * m;
+        tailSpeed = 9;
+        tailAmp = 0.28;
+        break;
+      case 'andar-devagarinho':
+      case 'andar-na-ponta':
+        actionHop = Math.abs(Math.sin(t * 4.2 + ph)) * 0.11 * m;
+        actionTiltX = 0.09 * m;
+        tailSpeed = 2.0;
+        tailAmp = 0.14;
+        break;
+      case 'olhar-surpreso':
+        headBob = -0.22 * m;
+        actionTiltX = -0.1 * m;
+        eyeScaleBoost = 1.42;
+        actionHop = at < 0.45 ? Math.sin((at / 0.45) * Math.PI) * 0.2 * m : 0;
+        break;
+      case 'espanto':
+        actionHop = at < 0.5 ? Math.sin((at / 0.5) * Math.PI) * 0.36 * m : 0;
+        actionTiltX = -0.18 * m;
+        armWave = 0.88 * m;
+        eyeScaleBoost = 1.5;
+        tailSpeed = 6.5;
+        break;
+      case 'apontar':
+        armWave = 0.92 * m;
+        actionTiltX = 0.08 * m;
+        headBob = -0.06 * m;
+        tailSpeed = 3.2;
+        break;
+      case 'inclinar-cabeca':
+        headRoll = 0.34 * m;
+        headYawBias = Math.sin(t * 1.2 + ph) * 0.08 * m;
+        break;
+      case 'escutar':
+        headRoll = -0.32 * m;
+        actionTiltZ = -0.08 * m;
+        actionTiltX = 0.1 * m;
+        tailSpeed = 1.2;
+        break;
+      case 'procurar':
+        headYawBias = Math.sin(t * 2.6 + ph) * 0.62 * m;
+        actionRotY = Math.sin(t * 1.3 + ph) * 0.3 * m;
+        break;
+      case 'farejar':
+        headBob = 0.14 + Math.sin(t * 7.5 + ph) * 0.12 * m;
+        actionTiltX = 0.18 * m;
+        break;
+      case 'pensar':
+        headBob = -0.18 * m;
+        headRoll = 0.22 * m;
+        actionRotY = Math.sin(t * 1.1 + ph) * 0.14 * m;
+        armWave = 0.38 * m;
+        break;
+      case 'rir':
+        actionHop = Math.abs(Math.sin(t * 9.5 + ph)) * 0.14 * m;
+        headBob = Math.sin(t * 11 + ph) * 0.18 * m;
+        actionTiltZ = Math.sin(t * 6.5 + ph) * 0.09 * m;
+        tailSpeed = 10;
+        tailAmp = 0.34;
+        break;
+      case 'orgulho':
+        actionTiltX = -0.12 * m;
+        headBob = -0.16 * m;
+        scaleYOffset = 0.04;
+        tailSpeed = 3.8;
+        break;
+      case 'vergonha-fofa':
+        headBob = 0.26 * m;
+        actionRotY = Math.sin(t * 3.6 + ph) * 0.25 * m;
+        actionTiltZ = Math.sin(t * 3.6 + ph) * 0.09 * m;
+        break;
+      case 'cansado':
+        headBob = 0.22 * m;
+        actionTiltX = 0.16 * m;
+        tailSpeed = 0.9;
+        tailAmp = 0.08;
+        scaleYOffset = -0.05;
+        break;
+      case 'medo-de-mentira':
+        actionTiltX = -0.14 * m;
+        headYawBias = Math.sin(t * 9) * 0.12 * m;
+        actionTiltZ = Math.sin(t * 12) * 0.045 * m;
+        eyeScaleBoost = 1.35;
+        break;
+      case 'apaixonado-pelo-objeto':
+        actionTiltZ = Math.sin(t * 3.2 + ph) * 0.11 * m;
+        armWave = 0.52 * m;
+        eyeScaleBoost = 1.25;
+        tailSpeed = 7;
+        tailAmp = 0.32;
+        break;
+      case 'cumprimentar':
+      case 'reverencia':
+        actionTiltX = Math.max(0, Math.sin(at * 2.2)) * 0.36 * m;
+        headBob = Math.max(0, Math.sin(at * 2.2)) * 0.24 * m;
+        break;
+      case 'abracar-amigo':
+        actionTiltX = 0.14 * m;
+        armWave = 0.72 * m;
+        actionTiltZ = Math.sin(t * 3.4 + ph) * 0.08 * m;
+        break;
+      case 'esperar-ansioso':
+        actionHop = Math.abs(Math.sin(t * 5.8 + ph)) * 0.22 * m;
+        tailSpeed = 7;
+        tailAmp = 0.28;
+        break;
+      case 'empurrar':
+      case 'puxar':
+        actionTiltX = (effAction === 'empurrar' ? 0.24 : -0.2) * m;
+        actionHop = Math.abs(Math.sin(t * 5 + ph)) * 0.08 * m;
+        armWave = 0.6 * m;
+        break;
+      case 'abrir-tampa':
+      case 'desamarrar-laco':
+      case 'bater-de-leve':
+        armWave = (0.45 + Math.sin(t * 9 + ph) * 0.38) * m;
+        actionTiltX = 0.14 * m;
+        headBob = Math.sin(t * 6 + ph) * 0.1 * m;
+        break;
+      case 'tocar-com-focinho':
+        actionTiltX = 0.22 * m;
+        headBob = Math.sin(t * 4.8 + ph) * 0.14 * m;
+        break;
+      case 'soprar':
+        actionTiltX = 0.22 * m;
+        headBob = Math.sin(at * 3.5) * 0.14 * m;
+        scaleYOffset = Math.sin(at * 3.5) * 0.03;
+        break;
+      case 'chutar-bola':
+      case 'cabecear-bola':
+        actionHop = Math.abs(Math.sin(t * 6.2 + ph)) * 0.28 * m;
+        actionTiltX = Math.sin(t * 6.2 + ph) * 0.2 * m;
+        break;
+      case 'tropecar-fofo': {
+        const cyc = at % 2.5;
+        if (cyc < 0.7) {
+          actionTiltZ = Math.sin((cyc / 0.7) * Math.PI) * 0.35 * m;
+          actionTiltX = Math.sin((cyc / 0.7) * Math.PI) * 0.28 * m;
+        } else {
+          // Recovers laughing!
+          actionHop = Math.abs(Math.sin(t * 8 + ph)) * 0.14 * m;
+          tailSpeed = 8;
+        }
+        break;
+      }
+      case 'girar':
+      case 'girar-em-volta':
+        actionRotY = t * 4.2 * m;
+        break;
+      case 'sentar':
+        scaleYOffset = -0.14;
+        break;
+      default:
+        break;
     }
+
+    // Emotion tint boosts readability
+    if (d.emotion === 'espanto') eyeScaleBoost = Math.max(eyeScaleBoost, 1.38);
+    if (d.emotion === 'alegria' || d.emotion === 'festa') tailSpeed = Math.max(tailSpeed, 6.2);
 
     const exciteHop = Math.abs(Math.sin(t * 10 + ph)) * 0.42 * k;
     const scaleMult = ridingCart ? 0.72 : 1.0;
@@ -1036,25 +1299,84 @@ export function updateDinoActors(
     d.group.rotation.y =
       d.currentRotY + (ridingCart ? 0 : actionRotY) + Math.sin(t * 13) * 0.14 * k;
     d.group.rotation.z = ridingCart ? 0 : actionTiltZ;
+    d.group.rotation.x = ridingCart ? 0 : actionTiltX;
 
-    const breathe = 1 + Math.sin(t * 1.6 + ph) * 0.015 * m;
+    // Visible breathing cycle
+    const breathe = 1 + Math.sin(t * 2.2 + ph) * 0.03 * m + scaleYOffset;
     const finalScale = d.baseScale * scaleMult;
     d.group.scale.set(finalScale, finalScale * breathe, finalScale);
 
-    if (d.head) {
-      d.head.rotation.x = Math.sin(t * 1.5 + ph) * 0.04 * m + Math.sin(t * 14) * 0.18 * k + headBob;
-      d.head.rotation.y = Math.sin(t * 0.9 + ph) * 0.1 * m;
+    // Directed gaze (head tracks world position of lookTarget!)
+    let targetHeadYaw = headYawBias;
+    let targetHeadPitch = headBob;
+    if (d.lookTarget && lookContext) {
+      if (d.lookTarget === 'cima') {
+        targetHeadPitch = -0.45;
+      } else if (d.lookTarget === 'baixo') {
+        targetHeadPitch = 0.36;
+      } else {
+        const worldPos =
+          (lookContext.getAnchorPos && lookContext.getAnchorPos(d.lookTarget)) ||
+          (d.lookTarget === 'camera'
+            ? lookContext.cameraPos
+            : d.lookTarget === 'amigo'
+            ? lookContext.friendPos
+            : d.lookTarget === 'objeto'
+            ? lookContext.objectPos
+            : d.lookTarget === 'porta'
+            ? lookContext.doorPos
+            : null);
+
+        if (worldPos) {
+          const dx = worldPos.x - d.currentX;
+          const dz = worldPos.z - d.currentZ;
+          const dy = worldPos.y - (d.currentY + 1.15);
+          const worldYaw = Math.atan2(dx, dz);
+          let relYaw = ((worldYaw - d.currentRotY + Math.PI) % (Math.PI * 2)) - Math.PI;
+          if (relYaw < -Math.PI) relYaw += Math.PI * 2;
+          targetHeadYaw = THREE.MathUtils.clamp(relYaw, -0.85, 0.85);
+          const horiz = Math.max(0.5, Math.hypot(dx, dz));
+          targetHeadPitch = THREE.MathUtils.clamp(-Math.atan2(dy, horiz) * 0.65, -0.42, 0.35) + headBob * 0.5;
+        }
+      }
     }
+
+    if (d.head) {
+      const hAlpha = 1 - Math.exp(-7 * dt);
+      d.head.rotation.x = THREE.MathUtils.lerp(
+        d.head.rotation.x,
+        targetHeadPitch + Math.sin(t * 14) * 0.18 * k,
+        hAlpha
+      );
+      d.head.rotation.y = THREE.MathUtils.lerp(d.head.rotation.y, targetHeadYaw, hAlpha);
+      d.head.rotation.z = THREE.MathUtils.lerp(d.head.rotation.z, headRoll, hAlpha);
+    }
+
+    // Staggered natural blinking on tagged thread eyes
+    d.blinkTimer -= dt;
+    let blinkFactor = 1.0;
+    if (d.blinkTimer <= 0) {
+      d.blinkTimer = 2.4 + ((d.index * 1.37 + Math.sin(t + ph)) % 2.1);
+    } else if (d.blinkTimer < 0.14) {
+      blinkFactor = 0.15;
+    }
+    for (const eye of d.eyes) {
+      eye.mesh.scale.y = eye.baseY * blinkFactor * eyeScaleBoost;
+    }
+
     for (const tp of d.tails) {
       tp.rotation.y = Math.sin(t * tailSpeed + ph) * tailAmp * m + Math.sin(t * 16) * 0.35 * k;
     }
     for (const n of d.necks) {
-      n.rotation.y = Math.sin(t * 0.8 + ph) * 0.05 * m + Math.sin(t * 9) * 0.08 * k;
-      n.rotation.x = d.action === 'dance' ? Math.sin(t * 4.5 + ph) * 0.07 * m : 0;
+      n.rotation.y = Math.sin(t * 0.9 + ph) * 0.06 * m + Math.sin(t * 9) * 0.08 * k;
+      n.rotation.x =
+        effAction === 'dance' || effAction === 'dancinha'
+          ? Math.sin(t * 4.5 + ph) * 0.08 * m
+          : 0;
     }
     for (const w of d.wings) {
       w.g.rotation.z =
-        w.base + w.s * (Math.sin(t * 2.4 + ph) * (0.06 + wingBoost) * m + Math.sin(t * 18) * 0.5 * k);
+        w.base + w.s * (Math.sin(t * 2.6 + ph) * (0.06 + wingBoost) * m + Math.sin(t * 18) * 0.5 * k);
     }
     for (const arm of d.arms) {
       arm.g.rotation.z = arm.baseZ + arm.s * armWave;

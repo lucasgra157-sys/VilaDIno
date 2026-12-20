@@ -7,6 +7,7 @@ import {
   DEFAULT_STORY_SCENES,
   DINO_MAP,
 } from './data/dinosaurs';
+import { DEFAULT_DIRECTOR_EPISODE } from './director/episode';
 import { soundEngine } from './three/sound';
 import {
   CameraMotionId,
@@ -17,7 +18,10 @@ import {
   DinoId,
   DinoLocation,
   DinoRuntimeCommand,
+  DirectorEpisode,
   LightingMood,
+  MicroScene,
+  ObjectStateId,
   PropKey,
   PropVisibilityMap,
   StoryScene,
@@ -25,6 +29,42 @@ import {
 } from './types/studio';
 
 const STORAGE_KEY = 'vila-croche-studio-scenes-v3';
+
+function resolveCameraTargetId(ms: MicroScene): CameraTargetId {
+  const alvo = ms.alvoCamera.toLowerCase();
+  if (alvo === 'presente') return 'presente';
+  if (alvo === 'bolo') return 'bolo';
+  if (alvo === 'bola') return 'bola';
+  if (alvo === 'baloes') return 'baloes';
+  if (alvo === 'pipa') return 'pipa';
+  if (alvo === 'trem') return 'trem';
+  if (alvo === 'carrinho') return 'carrinho';
+  if (alvo === 'palco') return 'palco';
+  if (alvo === 'lago') return 'lago';
+  if (alvo === 'fonte') return 'fonte';
+  if (alvo === 'vila') return 'vila';
+  if (alvo === 'parque') return 'parque';
+  if (alvo === 'sorvete') return 'sorvete';
+  return 'auto';
+}
+
+function renderSubtitleWithTrigger(text: string, trigger?: string) {
+  if (!trigger) return text;
+  const idx = text.toLowerCase().indexOf(trigger.toLowerCase());
+  if (idx === -1) return text;
+  const before = text.slice(0, idx);
+  const match = text.slice(idx, idx + trigger.length);
+  const after = text.slice(idx + trigger.length);
+  return (
+    <>
+      {before}
+      <span className="text-[#ffd26a] underline decoration-[#e9b644]/70 underline-offset-4">
+        {match}
+      </span>
+      {after}
+    </>
+  );
+}
 
 function loadSavedScenes(): StoryScene[] {
   try {
@@ -42,6 +82,7 @@ export default function App() {
   const studioRef = useRef<StudioController | null>(null);
   const recorderRef = useRef<MediaRecorder | null>(null);
   const recordedChunksRef = useRef<Blob[]>([]);
+  const directorTimersRef = useRef<number[]>([]);
 
   const [scenes, setScenes] = useState<StoryScene[]>(loadSavedScenes);
   const [activeSceneId, setActiveSceneId] = useState<string>(() => loadSavedScenes()[0].id);
@@ -79,6 +120,27 @@ export default function App() {
   const [showSubtitles, setShowSubtitles] = useState(true);
   const [notice, setNotice] = useState<string | null>(null);
 
+  // Director engine state
+  const [episode, setEpisode] = useState<DirectorEpisode>(DEFAULT_DIRECTOR_EPISODE);
+  const [activeMicroIdx, setActiveMicroIdx] = useState(0);
+  const [isPlayingDirector, setIsPlayingDirector] = useState(false);
+  const [directorMode, setDirectorMode] = useState(true);
+  const [objectStates, setObjectStates] = useState<Partial<Record<PropKey, ObjectStateId>>>({});
+  const [directorFriendId, setDirectorFriendId] = useState<DinoId | undefined>(undefined);
+  const [directorObjectKey, setDirectorObjectKey] = useState<PropKey | undefined>(undefined);
+  const [directorSubtitle, setDirectorSubtitle] = useState<{ text: string; trigger?: string } | null>(
+    () => {
+      const first = DEFAULT_DIRECTOR_EPISODE.microcenas[0]?.fala;
+      return first ? { text: first.texto, trigger: first.palavraGatilho } : null;
+    }
+  );
+  const [directorFade, setDirectorFade] = useState(false);
+
+  const clearDirectorTimers = useCallback(() => {
+    directorTimersRef.current.forEach((id) => window.clearTimeout(id));
+    directorTimersRef.current = [];
+  }, []);
+
   useEffect(() => {
     try {
       localStorage.setItem(STORAGE_KEY, JSON.stringify(scenes));
@@ -98,9 +160,10 @@ export default function App() {
     window.addEventListener('keydown', onKeyDown);
     return () => {
       window.removeEventListener('keydown', onKeyDown);
+      clearDirectorTimers();
       soundEngine.dispose();
     };
-  }, []);
+  }, [clearDirectorTimers]);
 
   const flashNotice = useCallback((msg: string) => {
     setNotice(msg);
@@ -109,41 +172,204 @@ export default function App() {
     }, 2600);
   }, []);
 
-  const applyScene = useCallback((scene: StoryScene) => {
-    setActiveSceneId(scene.id);
-    setDinoStates(scene.dinoStates);
-    setMood(scene.mood);
-    setPartyLights(scene.partyLights);
-    setActiveCamera(scene.cameraPreset);
-    setActiveTarget(scene.cameraTarget);
-    setActiveMotion(scene.cameraMotion);
-    if (scene.focusDinoId) {
-      setSelectedDinoId(scene.focusDinoId);
-    }
-    if (scene.cartMode !== undefined || scene.cartHeadlights !== undefined) {
+  const applyScene = useCallback(
+    (scene: StoryScene) => {
+      clearDirectorTimers();
+      setDirectorMode(false);
+      setIsPlayingDirector(false);
+      setObjectStates({});
+      setDirectorFriendId(undefined);
+      setDirectorObjectKey(undefined);
+      setActiveSceneId(scene.id);
+      setDinoStates(scene.dinoStates);
+      setMood(scene.mood);
+      setPartyLights(scene.partyLights);
+      setActiveCamera(scene.cameraPreset);
+      setActiveTarget(scene.cameraTarget);
+      setActiveMotion(scene.cameraMotion);
+      if (scene.focusDinoId) {
+        setSelectedDinoId(scene.focusDinoId);
+      }
+      if (scene.cartMode !== undefined || scene.cartHeadlights !== undefined) {
+        setCartConfig((prev) => ({
+          ...prev,
+          mode: scene.cartMode ?? prev.mode,
+          headlights: scene.cartHeadlights ?? prev.headlights,
+          driverId: scene.focusDinoId ?? prev.driverId,
+        }));
+      }
+      if (scene.trainRunning !== undefined) {
+        setTrainRunning(scene.trainRunning);
+      }
+      setVisibleProps({
+        ...DEFAULT_PROP_VISIBILITY,
+        ...(scene.visibleProps ?? {}),
+      });
+      studioRef.current?.applyCameraSpec({
+        preset: scene.cameraPreset,
+        target: scene.cameraTarget,
+        motion: scene.cameraMotion,
+        hardCut: scene.hardCut,
+        durationSec: scene.durationSec,
+        dinoId: scene.focusDinoId,
+      });
+    },
+    [clearDirectorTimers]
+  );
+
+  const applyMicroScene = useCallback(
+    (ms: MicroScene, index: number) => {
+      clearDirectorTimers();
+      setDirectorMode(true);
+      setIsPlayingStory(false);
+      setActiveMicroIdx(index);
+
+      if (ms.corteEntrada === 'fade-curto') {
+        setDirectorFade(true);
+        const fadeTimer = window.setTimeout(() => setDirectorFade(false), 220);
+        directorTimersRef.current.push(fadeTimer);
+      } else {
+        setDirectorFade(false);
+      }
+
+      // Show only the objects declared in the microscene (tree + duck pond remain always visible)
+      const nextProps: PropVisibilityMap = { ...DEFAULT_PROP_VISIBILITY };
+      const nextObjStates: Partial<Record<PropKey, ObjectStateId>> = {};
+      let nextTrainRunning = false;
+      let nextCartMoving = false;
+      ms.objetos.forEach((o) => {
+        nextProps[o.id] = true;
+        nextObjStates[o.id] = o.estado;
+        if (o.id === 'train' && o.estado === 'andando') nextTrainRunning = true;
+        if (o.id === 'cart' && o.estado === 'andando') nextCartMoving = true;
+      });
+      if (ms.objetoPrincipal) {
+        nextProps[ms.objetoPrincipal] = true;
+      }
+      setVisibleProps(nextProps);
+      setObjectStates(nextObjStates);
+      setTrainRunning(nextTrainRunning);
       setCartConfig((prev) => ({
         ...prev,
-        mode: scene.cartMode ?? prev.mode,
-        headlights: scene.cartHeadlights ?? prev.headlights,
-        driverId: scene.focusDinoId ?? prev.driverId,
+        mode: nextProps.cart && nextCartMoving ? 'push' : 'off',
+        moving: nextCartMoving,
+        driverId: ms.protagonistaId,
       }));
-    }
-    if (scene.trainRunning !== undefined) {
-      setTrainRunning(scene.trainRunning);
-    }
-    setVisibleProps({
-      ...DEFAULT_PROP_VISIBILITY,
-      ...(scene.visibleProps ?? {}),
+
+      if (ms.mood) setMood(ms.mood);
+      if (ms.partyLights !== undefined) setPartyLights(ms.partyLights);
+
+      setDinoStates((prev) => {
+        const next: Record<DinoId, DinoRuntimeCommand> = { ...prev };
+        (Object.keys(next) as DinoId[]).forEach((id) => {
+          next[id] = {
+            ...next[id],
+            action: 'idle',
+            marca: undefined,
+            olharPara: undefined,
+            emocao: 'neutro',
+            atrasoSeg: 0,
+          };
+        });
+        ms.personagens.forEach((c) => {
+          next[c.id] = {
+            action: c.acao,
+            location: c.location ?? prev[c.id]?.location ?? 'home',
+            marca: c.marca,
+            olharPara: c.olharPara,
+            emocao: c.emocao ?? 'alegria',
+            atrasoSeg: c.atrasoSeg ?? 0,
+          };
+        });
+        return next;
+      });
+
+      const resolvedTarget = resolveCameraTargetId(ms);
+      setSelectedDinoId(ms.protagonistaId);
+      setDirectorFriendId(ms.amigoId);
+      setDirectorObjectKey(ms.objetoPrincipal);
+      setActiveCamera(ms.plano);
+      setActiveTarget(resolvedTarget);
+      setActiveMotion(ms.movimentoCamera);
+
+      studioRef.current?.applyCameraSpec({
+        preset: ms.plano,
+        target: resolvedTarget,
+        motion: ms.movimentoCamera,
+        hardCut: ms.corteEntrada === 'corte',
+        durationSec: ms.duracao,
+        dinoId: ms.protagonistaId,
+        friendId: ms.amigoId,
+        objectKey: ms.objetoPrincipal,
+      });
+
+      // Schedule foley audio cues
+      ms.objetos.forEach((o) => {
+        if (!o.som) return;
+        const delayMs = Math.max(0, (o.somEm ?? 0.3) * 1000);
+        const timer = window.setTimeout(() => {
+          studioRef.current?.playFoley(o.som!);
+        }, delayMs);
+        directorTimersRef.current.push(timer);
+      });
+
+      // Schedule synchronized Aria subtitle
+      if (ms.fala) {
+        if (ms.fala.entraEm <= 0.15) {
+          setDirectorSubtitle({ text: ms.fala.texto, trigger: ms.fala.palavraGatilho });
+        } else {
+          setDirectorSubtitle(null);
+          const subTimer = window.setTimeout(() => {
+            setDirectorSubtitle({ text: ms.fala!.texto, trigger: ms.fala!.palavraGatilho });
+          }, ms.fala.entraEm * 1000);
+          directorTimersRef.current.push(subTimer);
+        }
+      } else {
+        setDirectorSubtitle(null);
+      }
+    },
+    [clearDirectorTimers]
+  );
+
+  const handleSelectMicroScene = useCallback(
+    (index: number) => {
+      const clamped = Math.max(0, Math.min(episode.microcenas.length - 1, index));
+      const ms = episode.microcenas[clamped];
+      if (!ms) return;
+      applyMicroScene(ms, clamped);
+    },
+    [episode, applyMicroScene]
+  );
+
+  const handleTogglePlayDirector = useCallback(() => {
+    setIsPlayingDirector((prev) => {
+      const next = !prev;
+      if (next) {
+        setIsPlayingStory(false);
+        const ms = episode.microcenas[activeMicroIdx] ?? episode.microcenas[0];
+        if (ms) {
+          applyMicroScene(ms, activeMicroIdx);
+        }
+      } else {
+        clearDirectorTimers();
+      }
+      return next;
     });
-    studioRef.current?.applyCameraSpec({
-      preset: scene.cameraPreset,
-      target: scene.cameraTarget,
-      motion: scene.cameraMotion,
-      hardCut: scene.hardCut,
-      durationSec: scene.durationSec,
-      dinoId: scene.focusDinoId,
-    });
-  }, []);
+  }, [episode, activeMicroIdx, applyMicroScene, clearDirectorTimers]);
+
+  const handleImportEpisode = useCallback(
+    (imported: DirectorEpisode) => {
+      setEpisode(imported);
+      setIsPlayingDirector(false);
+      setActiveMicroIdx(0);
+      const first = imported.microcenas[0];
+      if (first) {
+        applyMicroScene(first, 0);
+      }
+      flashNotice(`Episódio "${imported.titulo}" carregado (${imported.microcenas.length} microcenas)`);
+    },
+    [applyMicroScene, flashNotice]
+  );
 
   useEffect(() => {
     if (!isPlayingStory) return;
@@ -158,6 +384,24 @@ export default function App() {
 
     return () => window.clearTimeout(timer);
   }, [isPlayingStory, activeSceneId, scenes, applyScene]);
+
+  useEffect(() => {
+    if (!isPlayingDirector) return;
+    const currentMs = episode.microcenas[activeMicroIdx];
+    if (!currentMs) return;
+
+    const timer = window.setTimeout(() => {
+      const nextIdx = activeMicroIdx + 1;
+      if (nextIdx >= episode.microcenas.length) {
+        setIsPlayingDirector(false);
+        flashNotice('Episódio concluído!');
+        return;
+      }
+      applyMicroScene(episode.microcenas[nextIdx], nextIdx);
+    }, currentMs.duracao * 1000);
+
+    return () => window.clearTimeout(timer);
+  }, [isPlayingDirector, activeMicroIdx, episode, applyMicroScene, flashNotice]);
 
   const handleSelectDino = useCallback(
     (id: DinoId) => {
@@ -520,7 +764,13 @@ export default function App() {
   }, []);
 
   const activeScene = scenes.find((s) => s.id === activeSceneId) ?? scenes[0];
+  const activeMicroScene = episode.microcenas[activeMicroIdx] ?? episode.microcenas[0];
   const selectedDino = DINO_MAP[selectedDinoId];
+  const displaySubtitle = directorMode
+    ? directorSubtitle
+    : activeScene?.subtitle
+      ? { text: activeScene.subtitle }
+      : null;
 
   return (
     <div className="relative h-screen w-screen overflow-hidden bg-[#2b1e15]">
@@ -533,7 +783,16 @@ export default function App() {
         cartConfig={cartConfig}
         trainRunning={trainRunning}
         visibleProps={visibleProps}
+        objectStates={objectStates}
+        directorFriendId={directorFriendId}
+        directorObjectKey={directorObjectKey}
         onSelectDino={handleSelectDino}
+      />
+
+      <div
+        className={`pointer-events-none fixed inset-0 z-10 bg-[#1a110b] transition-opacity duration-200 ${
+          directorFade ? 'opacity-65' : 'opacity-0'
+        }`}
       />
 
       <header className="pointer-events-none fixed top-4 left-4 z-10 max-w-md rounded-xl border border-[#d6be96]/30 bg-[#291c14]/92 px-4 py-2.5 text-[#fbf2e1] shadow-lg">
@@ -544,6 +803,14 @@ export default function App() {
           <span>Protagonista: {selectedDino.name}</span>
           <span aria-hidden="true"> · </span>
           <span>Plano: {activeCamera}</span>
+          {directorMode && activeMicroScene && (
+            <>
+              <span aria-hidden="true"> · </span>
+              <span>
+                Ato {activeMicroScene.ato} ({activeMicroIdx + 1}/{episode.microcenas.length})
+              </span>
+            </>
+          )}
           {isRecording && (
             <>
               <span aria-hidden="true"> · </span>
@@ -559,14 +826,14 @@ export default function App() {
         </div>
       )}
 
-      {showSubtitles && activeScene?.subtitle && (
+      {showSubtitles && displaySubtitle?.text && (
         <div
           className={`pointer-events-none fixed left-1/2 z-10 w-[min(700px,90vw)] -translate-x-1/2 rounded-xl border border-[#e7cf9e]/35 bg-[#291c14]/92 px-5 py-2.5 text-center shadow-lg transition-all duration-200 ${
-            collapsed ? 'bottom-12' : 'bottom-[178px]'
+            collapsed ? 'bottom-12' : 'bottom-[212px]'
           }`}
         >
           <p className="text-sm font-semibold leading-snug text-[#fff6e3] text-balance">
-            {activeScene.subtitle}
+            {renderSubtitleWithTrigger(displaySubtitle.text, displaySubtitle.trigger)}
           </p>
         </div>
       )}
@@ -607,7 +874,10 @@ export default function App() {
         isPlayingStory={isPlayingStory}
         isRecording={isRecording}
         onSelectScene={handleSelectScene}
-        onTogglePlayStory={() => setIsPlayingStory((p) => !p)}
+        onTogglePlayStory={() => {
+          setIsPlayingDirector(false);
+          setIsPlayingStory((p) => !p);
+        }}
         onAddScene={handleAddScene}
         onUpdateScene={handleUpdateScene}
         onSaveCurrentToScene={handleSaveCurrentToScene}
@@ -617,6 +887,12 @@ export default function App() {
         visibleProps={visibleProps}
         onToggleProp={handleToggleProp}
         onApplyPropPreset={handleApplyPropPreset}
+        episode={episode}
+        activeMicroIdx={activeMicroIdx}
+        isPlayingDirector={isPlayingDirector}
+        onSelectMicroScene={handleSelectMicroScene}
+        onTogglePlayDirector={handleTogglePlayDirector}
+        onImportEpisode={handleImportEpisode}
       />
     </div>
   );

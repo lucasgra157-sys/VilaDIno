@@ -1,5 +1,5 @@
 import { DINOSAURS, getHomeYardPosition, getHousePosition, VILLAGE_RADII } from '../data/dinosaurs';
-import { DinoLocation } from '../types/studio';
+import { DinoLocation, NamedMarkId, PropKey } from '../types/studio';
 
 export interface ObstacleZone {
   id: string;
@@ -41,6 +41,25 @@ export const OBSTACLE_ZONES: ObstacleZone[] = [
 ];
 
 /**
+ * Fixed world anchor coordinates for key story props so named marks and gaze targets stay exact.
+ */
+export const PROP_ANCHORS: Partial<Record<PropKey, { x: number; y: number; z: number }>> = {
+  gift: { x: 3.45, y: 0.72, z: 5.95 },
+  cake: { x: -3.35, y: 0.9, z: 5.95 },
+  ball: { x: -1.9, y: 0.42, z: -2.5 },
+  stage: { x: 0, y: 0.38, z: 5.8 },
+  fountain: { x: 4.4, y: 0.95, z: 2.0 },
+  iceCream: { x: 8.4, y: 1.15, z: 4.8 },
+  ballPit: { x: -7.1, y: 0.45, z: -3.8 },
+  swings: { x: 4.4, y: 1.0, z: -3.2 },
+  slide: { x: -4.4, y: 0.9, z: -3.2 },
+  seesaw: { x: 0, y: 0.7, z: -5.2 },
+  bridge: { x: -2.6, y: 0.3, z: 2.2 },
+  kite: { x: 4.5, y: 6.2, z: -3.5 },
+  balloons: { x: 2.65, y: 3.2, z: 4.2 },
+};
+
+/**
  * Named landmark positions used for deterministic, zero-clipping storytelling paths.
  */
 export const NAMED_MARKS = {
@@ -74,6 +93,80 @@ export function getRoadMarkForAngle(angle: number, label = 'rua-la'): Waypoint {
     y: 0.055,
     z: Math.cos(angle) * r,
   };
+}
+
+/**
+ * Resolves episode-level named marks ("frente-objeto", "ponto-encontro-1", etc.)
+ * relative to the active protagonist and episode object. Characters face the object/camera naturally.
+ */
+export function getEpisodeMarkPose(
+  mark: NamedMarkId,
+  dinoIndex: number,
+  protagonistIndex: number,
+  objectKey?: PropKey
+): { x: number; y: number; z: number; rotY: number; location: DinoLocation } {
+  const obj = (objectKey && PROP_ANCHORS[objectKey]) || PROP_ANCHORS.gift!;
+  const faceObj = (x: number, z: number) => Math.atan2(obj.x - x, obj.z - z);
+
+  switch (mark) {
+    case 'porta-protagonista': {
+      const y = getHomeYardPosition(protagonistIndex);
+      return { x: y.x, y: 0.04, z: y.z, rotY: y.rotY, location: 'home' };
+    }
+    case 'casa-amigo-1':
+    case 'casa-amigo-2':
+    case 'casa-amigo-3': {
+      const y = getHomeYardPosition(dinoIndex);
+      return { x: y.x, y: 0.04, z: y.z, rotY: y.rotY, location: 'home' };
+    }
+    case 'frente-objeto': {
+      const x = obj.x;
+      const z = obj.z + 1.95;
+      return { x, y: 0.04, z, rotY: faceObj(x, z), location: 'park' };
+    }
+    case 'lado-objeto': {
+      const side = dinoIndex % 2 === 0 ? -1.85 : 1.85;
+      const x = obj.x + side;
+      const z = obj.z + 0.9;
+      return { x, y: 0.04, z, rotY: faceObj(x, z), location: 'park' };
+    }
+    case 'atras-objeto': {
+      const x = obj.x;
+      const z = obj.z - 1.75;
+      return { x, y: 0.04, z, rotY: faceObj(x, z), location: 'park' };
+    }
+    case 'ponto-encontro-1': {
+      const x = obj.x - 1.8;
+      const z = obj.z + 1.75;
+      return { x, y: 0.04, z, rotY: faceObj(x, z), location: 'park' };
+    }
+    case 'ponto-encontro-2': {
+      const x = obj.x + 1.85;
+      const z = obj.z + 1.75;
+      return { x, y: 0.04, z, rotY: faceObj(x, z), location: 'park' };
+    }
+    case 'ponto-encontro-3': {
+      const x = obj.x;
+      const z = obj.z + 2.95;
+      return { x, y: 0.04, z, rotY: faceObj(x, z), location: 'park' };
+    }
+    case 'volta-fonte': {
+      const x = NAMED_MARKS.fountainDetourSouth.x;
+      const z = NAMED_MARKS.fountainDetourSouth.z;
+      return { x, y: 0.04, z, rotY: Math.atan2(4.4 - x, 2.0 - z), location: 'park' };
+    }
+    case 'frente-palco': {
+      const spread = ((dinoIndex % 5) - 2) * 1.15;
+      return { x: spread, y: 0.04, z: 9.05, rotY: Math.PI, location: 'park' };
+    }
+    case 'centro-palco': {
+      const row = Math.floor(dinoIndex / 4);
+      const col = dinoIndex % 4;
+      const x = (col - 1.5) * 1.05;
+      const z = 5.8 + (row === 0 ? -0.45 : 0.72);
+      return { x, y: 0.38, z, rotY: 0, location: 'stage' };
+    }
+  }
 }
 
 function normalizeAngleDiff(from: number, to: number): number {
@@ -112,7 +205,7 @@ export function resolveObstacleClearance(
 }
 
 /**
- * Segment intersection check against the fountain obstacle to trigger an explicit detour mark.
+ * Segment intersection check against a circle obstacle.
  */
 function crossesCircle(
   ax: number,
@@ -133,12 +226,28 @@ function crossesCircle(
   return Math.hypot(px - cx, pz - cz) < r;
 }
 
+export function findObstacleCrossing(
+  ax: number,
+  az: number,
+  bx: number,
+  bz: number,
+  ignoreStage = false
+): string | null {
+  for (const obs of OBSTACLE_ZONES) {
+    if (ignoreStage && obs.id === 'palco-base') continue;
+    if (crossesCircle(ax, az, bx, bz, obs.x, obs.z, obs.radius - 0.15)) {
+      return obs.id;
+    }
+  }
+  return null;
+}
+
 /**
  * Plans a safe path from the dino's current world position to a destination pose:
  * 1) If starting inside a house yard, step out to the door -> circular wool road.
  * 2) Travel around the circular wool road via intermediate arc waypoints (never cutting across houses).
  * 3) Exit the road at the spoke closest to the destination (or front stop before the stage edge).
- * 4) Detour around the fountain if the straight segment would pass through it.
+ * 4) Detour around the fountain and central tree if the straight segment would pass through them.
  */
 export function buildSafePath(
   dinoIndex: number,
@@ -169,7 +278,6 @@ export function buildSafePath(
     targetLocation === 'sorvete';
 
   if (needsRoad) {
-    // 1. Entry mark onto the circular wool road
     let entryAngle = startAngle;
     if (startR > VILLAGE_RADII.road + 1.2) {
       const door = getDoorMark(dinoIndex);
@@ -181,17 +289,15 @@ export function buildSafePath(
     const roadEntry = getRoadMarkForAngle(entryAngle, 'entrada-rua-la');
     points.push(roadEntry);
 
-    // 2. Exit mark on the circular wool road
     let exitAngle = targetAngle;
     if (targetLocation === 'stage') {
-      exitAngle = 0; // Front of the stage faces +Z (angle 0)
+      exitAngle = 0;
     } else if (targetLocation === 'sorvete') {
       exitAngle = Math.atan2(NAMED_MARKS.iceCreamQueue.x, NAMED_MARKS.iceCreamQueue.z);
     } else if (targetLocation === 'pond') {
       exitAngle = Math.atan2(NAMED_MARKS.pondApproach.x, NAMED_MARKS.pondApproach.z);
     }
 
-    // Arc along the circular wool road in smooth segments
     const diff = normalizeAngleDiff(entryAngle, exitAngle);
     const steps = Math.max(1, Math.ceil(Math.abs(diff) / (Math.PI / 9)));
     for (let i = 1; i <= steps; i++) {
@@ -199,7 +305,6 @@ export function buildSafePath(
       points.push(getRoadMarkForAngle(a, `rua-la-${i}`));
     }
 
-    // 3. Landmark transition after leaving the road
     if (targetLocation === 'stage') {
       points.push({ ...NAMED_MARKS.stageStop });
       points.push({ ...NAMED_MARKS.stageStep });
@@ -211,7 +316,6 @@ export function buildSafePath(
       points.push(getDoorMark(dinoIndex));
     }
   } else {
-    // Inside the central park: check fountain & tree crossings and insert explicit detour marks
     if (crossesCircle(startX, startZ, finalPose.x, finalPose.z, 4.4, 2.0, 2.05)) {
       points.push(
         startZ < 2.0 ? { ...NAMED_MARKS.fountainDetourNorth } : { ...NAMED_MARKS.fountainDetourSouth }

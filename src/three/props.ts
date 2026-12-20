@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { VILLAGE_RADII } from '../data/dinosaurs';
-import { PropKey } from '../types/studio';
+import { ObjectStateId, PropKey } from '../types/studio';
 import {
   cone,
   ell,
@@ -39,7 +39,12 @@ export interface PropsRig {
   // Party props
   balloons: Array<{ group: THREE.Group; basePos: THREE.Vector3; phase: number }>;
   kiteGroup: THREE.Group;
+  cakeGroup: THREE.Group;
   cakeCandles: THREE.MeshStandardMaterial[];
+  cakeFlames: THREE.Mesh[];
+  giftGroup: THREE.Group;
+  giftLidPivot: THREE.Group;
+  giftSurpriseStar: THREE.Mesh;
 
   // Lanterns (casas e rua)
   lanternBulbMats: THREE.MeshStandardMaterial[];
@@ -485,7 +490,17 @@ function buildPartyExtras(
   giftParent: THREE.Object3D,
   balloonsParent: THREE.Object3D,
   kiteParent: THREE.Object3D
-): Pick<PropsRig, 'balloons' | 'kiteGroup' | 'cakeCandles'> {
+): Pick<
+  PropsRig,
+  | 'balloons'
+  | 'kiteGroup'
+  | 'cakeGroup'
+  | 'cakeCandles'
+  | 'cakeFlames'
+  | 'giftGroup'
+  | 'giftLidPivot'
+  | 'giftSurpriseStar'
+> {
   // 1. 3-tier Crochet Birthday Cake ("bolo de aniversário") right beside the party stage
   const cake = new THREE.Group();
   cake.position.set(-3.35, 0.04, 5.95);
@@ -511,6 +526,7 @@ function buildPartyExtras(
 
   // 3 glowing candles on top
   const cakeCandles: THREE.MeshStandardMaterial[] = [];
+  const cakeFlames: THREE.Mesh[] = [];
   for (let i = 0; i < 3; i++) {
     const a = (i * Math.PI * 2) / 3;
     const cx = Math.cos(a) * 0.14;
@@ -532,35 +548,61 @@ function buildPartyExtras(
     const flame = new THREE.Mesh(new THREE.SphereGeometry(0.048, 8, 8), flameMat);
     flame.scale.set(0.8, 1.4, 0.8);
     flame.position.set(cx, 1.66, cz);
+    cakeFlames.push(flame);
     cake.add(flame);
   }
   cakeParent.add(cake);
 
-  // 2. Giant Wrapped Gift Box ("presente gigante") on the opposite side of the stage
+  // 2. Giant Wrapped Gift Box ("presente gigante") with articulated hinged lid + glowing star payoff!
   const gift = new THREE.Group();
   gift.position.set(3.45, 0.04, 5.95);
   gift.rotation.y = -0.3;
 
   const box = sh(new THREE.Mesh(new THREE.BoxGeometry(1.18, 1.05, 1.18), yarn('#7a4ab5', 4, 3)));
   box.position.y = 0.525;
-  const lid = sh(new THREE.Mesh(new THREE.BoxGeometry(1.28, 0.24, 1.28), yarn('#e56a9c', 4, 1)));
-  lid.position.y = 1.12;
-  const rib1 = sh(new THREE.Mesh(new THREE.BoxGeometry(1.3, 1.28, 0.2), yarn('#f2b828', 2, 3)));
-  rib1.position.y = 0.64;
-  const rib2 = sh(new THREE.Mesh(new THREE.BoxGeometry(0.2, 1.28, 1.3), yarn('#f2b828', 2, 3)));
-  rib2.position.y = 0.64;
-  gift.add(box, lid, rib1, rib2);
+  const rib1 = sh(new THREE.Mesh(new THREE.BoxGeometry(1.22, 1.06, 0.2), yarn('#f2b828', 2, 3)));
+  rib1.position.y = 0.53;
+  const rib2 = sh(new THREE.Mesh(new THREE.BoxGeometry(0.2, 1.06, 1.22), yarn('#f2b828', 2, 3)));
+  rib2.position.y = 0.53;
+  gift.add(box, rib1, rib2);
 
-  // Oversized ribbon bow on top
+  // Surprise golden crochet star hidden inside until lid opens
+  const giftSurpriseStar = new THREE.Mesh(
+    new THREE.OctahedronGeometry(0.36, 0),
+    new THREE.MeshStandardMaterial({
+      color: '#ffe04d',
+      emissive: '#ffb81c',
+      emissiveIntensity: 0.9,
+      roughness: 0.28,
+      metalness: 0.2,
+    })
+  );
+  giftSurpriseStar.position.set(0, 0.65, 0);
+  giftSurpriseStar.scale.setScalar(0.01);
+  gift.add(giftSurpriseStar);
+
+  // Hinged lid pivot at rear top edge so opening looks joyful & physically grounded
+  const giftLidPivot = new THREE.Group();
+  giftLidPivot.position.set(0, 1.04, -0.62);
+
+  const lid = sh(new THREE.Mesh(new THREE.BoxGeometry(1.28, 0.24, 1.28), yarn('#e56a9c', 4, 1)));
+  lid.position.set(0, 0.08, 0.62);
+  const lidRib1 = sh(new THREE.Mesh(new THREE.BoxGeometry(1.3, 0.26, 0.2), yarn('#f2b828', 2, 1)));
+  lidRib1.position.set(0, 0.08, 0.62);
+  const lidRib2 = sh(new THREE.Mesh(new THREE.BoxGeometry(0.2, 0.26, 1.3), yarn('#f2b828', 2, 1)));
+  lidRib2.position.set(0, 0.08, 0.62);
+  giftLidPivot.add(lid, lidRib1, lidRib2);
+
   for (const s of [-1, 1]) {
     const loop = sh(
       new THREE.Mesh(new THREE.TorusGeometry(0.24, 0.08, 10, 18), yarn('#f2b828', 3, 1))
     );
-    loop.position.set(s * 0.26, 1.4, 0);
+    loop.position.set(s * 0.26, 0.36, 0.62);
     loop.rotation.y = s * 0.2;
     loop.rotation.z = s * 0.45;
-    gift.add(loop);
+    giftLidPivot.add(loop);
   }
+  gift.add(giftLidPivot);
   giftParent.add(gift);
 
   // 3. Balloon bouquets ("balões") flanking the party stage
@@ -638,7 +680,16 @@ function buildPartyExtras(
 
   kiteParent.add(kiteGroup);
 
-  return { balloons, kiteGroup, cakeCandles };
+  return {
+    balloons,
+    kiteGroup,
+    cakeGroup: cake,
+    cakeCandles,
+    cakeFlames,
+    giftGroup: gift,
+    giftLidPivot,
+    giftSurpriseStar,
+  };
 }
 
 function buildUmbrellaLanternsAndIceCream(
@@ -814,9 +865,11 @@ export function updatePropsAnimations(
     trainRunning: boolean;
     mood: 'morning' | 'golden' | 'party';
     reduceMotion: boolean;
+    objectStates?: Partial<Record<PropKey, ObjectStateId>>;
   }
 ) {
   const m = options.reduceMotion ? 0 : 1;
+  const states = options.objectStates ?? {};
 
   // 1. Cart moving along the outer lane of the circular wool road with spinning wheels
   const cartRadius = VILLAGE_RADII.road + 0.46;
@@ -827,7 +880,6 @@ export function updatePropsAnimations(
   rig.cartHonkBounce = Math.max(0, rig.cartHonkBounce - dt * 2.8);
   const honkHop = Math.sin(rig.cartHonkBounce * Math.PI * 3) * 0.14 * rig.cartHonkBounce;
   rig.cartGroup.position.set(cx, 0.055 + Math.abs(honkHop), cz);
-  // Face tangent along counter-clockwise road direction
   rig.cartGroup.rotation.y = rig.cartAngle + Math.PI / 2;
 
   const cartWheelDelta = (cartAngularSpeed * cartRadius * dt) / 0.26;
@@ -855,13 +907,11 @@ export function updatePropsAnimations(
     const tx = Math.sin(a) * trainRadius;
     const tz = Math.cos(a) * trainRadius;
     car.group.position.set(tx, 0.055, tz);
-    // Face clockwise travel direction
     car.group.rotation.y = a - Math.PI / 2;
     for (const w of car.wheels) {
       w.rotation.x += trainWheelDelta;
     }
   }
-  // Puffing yarn smoke animation
   rig.trainSmoke.forEach((puff, idx) => {
     const cyc = (t * 0.9 + idx * 0.33) % 1;
     puff.position.y = 1.48 + cyc * 0.9;
@@ -879,26 +929,63 @@ export function updatePropsAnimations(
   rig.boatGroup.rotation.y = -boatA;
   rig.boatGroup.rotation.z = Math.sin(t * 2.1) * 0.05 * m;
 
-  // 4. Gently bouncing park beach ball
-  rig.ballMesh.position.y = 0.38 + Math.abs(Math.sin(t * 3.2)) * 0.48 * m;
-  rig.ballMesh.rotation.y += dt * 0.9 * m;
-  rig.ballMesh.rotation.x += dt * 0.6 * m;
+  // 4. Park beach ball (extra lively when state is 'quicando')
+  const ballBoost = states.ball === 'quicando' ? 1.8 : 1.0;
+  rig.ballMesh.position.y = 0.38 + Math.abs(Math.sin(t * 3.2 * ballBoost)) * (0.48 * ballBoost) * m;
+  rig.ballMesh.rotation.y += dt * 0.9 * ballBoost * m;
+  rig.ballMesh.rotation.x += dt * 0.6 * ballBoost * m;
 
-  // 5. Bobbing party balloons
+  // 5. Giant gift box state: fechado | fechado-balancando | abrindo | aberto
+  const giftState = states.gift ?? 'fechado';
+  const lerpK = 1 - Math.exp(-5.5 * dt);
+  if (giftState === 'fechado-balancando') {
+    rig.giftGroup.rotation.z = Math.sin(t * 14) * 0.09 * m;
+    rig.giftGroup.position.y = 0.04 + Math.abs(Math.sin(t * 7)) * 0.08 * m;
+    rig.giftLidPivot.rotation.x = THREE.MathUtils.lerp(rig.giftLidPivot.rotation.x, -0.14 * Math.abs(Math.sin(t * 8)), lerpK);
+    rig.giftSurpriseStar.scale.setScalar(THREE.MathUtils.lerp(rig.giftSurpriseStar.scale.x, 0.01, lerpK));
+  } else if (giftState === 'abrindo' || giftState === 'aberto') {
+    rig.giftGroup.rotation.z = THREE.MathUtils.lerp(rig.giftGroup.rotation.z, 0, lerpK);
+    rig.giftGroup.position.y = THREE.MathUtils.lerp(rig.giftGroup.position.y, 0.04, lerpK);
+    const targetLid = giftState === 'aberto' ? -1.85 : -0.95;
+    rig.giftLidPivot.rotation.x = THREE.MathUtils.lerp(rig.giftLidPivot.rotation.x, targetLid, lerpK);
+    const targetStarY = giftState === 'aberto' ? 1.72 + Math.sin(t * 3.4) * 0.14 * m : 1.15;
+    const targetStarScale = giftState === 'aberto' ? 1.05 : 0.65;
+    rig.giftSurpriseStar.position.y = THREE.MathUtils.lerp(rig.giftSurpriseStar.position.y, targetStarY, lerpK);
+    rig.giftSurpriseStar.scale.setScalar(THREE.MathUtils.lerp(rig.giftSurpriseStar.scale.x, targetStarScale, lerpK));
+    rig.giftSurpriseStar.rotation.y += dt * 1.9 * m;
+    rig.giftSurpriseStar.rotation.x = Math.sin(t * 2.2) * 0.2 * m;
+  } else {
+    rig.giftGroup.rotation.z = THREE.MathUtils.lerp(rig.giftGroup.rotation.z, 0, lerpK);
+    rig.giftGroup.position.y = THREE.MathUtils.lerp(rig.giftGroup.position.y, 0.04, lerpK);
+    rig.giftLidPivot.rotation.x = THREE.MathUtils.lerp(rig.giftLidPivot.rotation.x, 0, lerpK);
+    rig.giftSurpriseStar.scale.setScalar(THREE.MathUtils.lerp(rig.giftSurpriseStar.scale.x, 0.01, lerpK));
+  }
+
+  // 6. Bobbing party balloons
   for (const b of rig.balloons) {
     b.group.position.y = b.basePos.y + Math.sin(t * 2.1 + b.phase) * 0.16 * m;
     b.group.position.x = b.basePos.x + Math.sin(t * 1.3 + b.phase) * 0.08 * m;
   }
 
-  // 6. Soaring kite breeze wobble
+  // 7. Soaring kite breeze wobble
   rig.kiteGroup.position.y = 6.2 + Math.sin(t * 1.8) * 0.32 * m;
   rig.kiteGroup.rotation.z = Math.sin(t * 1.4) * 0.16 * m;
   rig.kiteGroup.rotation.y = Math.sin(t * 0.9) * 0.2 * m;
 
-  // 7. Flickering cake candles & cozy lanterns
+  // 8. Cake candles (support blowing out with 'velas-apagadas') & cozy lanterns
+  const candlesOut = states.cake === 'velas-apagadas';
   rig.cakeCandles.forEach((mat, i) => {
-    mat.emissiveIntensity = 1.15 + Math.sin(t * 11 + i * 2) * 0.35 * m;
+    const targetEmissive = candlesOut ? 0.0 : 1.15 + Math.sin(t * 11 + i * 2) * 0.35 * m;
+    mat.emissiveIntensity = THREE.MathUtils.lerp(mat.emissiveIntensity, targetEmissive, lerpK);
   });
+  rig.cakeFlames.forEach((fl) => {
+    const sy = candlesOut ? 0.01 : 1.4;
+    const sx = candlesOut ? 0.01 : 0.8;
+    fl.scale.x = THREE.MathUtils.lerp(fl.scale.x, sx, lerpK);
+    fl.scale.y = THREE.MathUtils.lerp(fl.scale.y, sy, lerpK);
+    fl.scale.z = THREE.MathUtils.lerp(fl.scale.z, sx, lerpK);
+  });
+
   const lanternGlow = options.mood === 'party' ? 1.55 : options.mood === 'golden' ? 1.05 : 0.42;
   rig.lanternBulbMats.forEach((mat) => {
     mat.emissiveIntensity = THREE.MathUtils.lerp(mat.emissiveIntensity, lanternGlow, 1 - Math.exp(-3 * dt));

@@ -248,6 +248,8 @@ export function face(h: THREE.Object3D, o: FaceOptions) {
     e.scale.set(sc, sc, sc);
     e.position.set(s * (o.ex ?? 0.8 * hr), o.ey ?? 0.2 * hr, o.ez ?? 0.55 * hr);
     e.rotation.y = s * (o.eyeRot ?? 1.0);
+    e.userData.isEye = true;
+    e.userData.baseEyeScaleY = sc;
     h.add(e);
     ell(
       h,

@@ -4,6 +4,7 @@ import {
   Camera,
   ChevronDown,
   ChevronUp,
+  Clapperboard,
   Film,
   Music,
   Pause,
@@ -17,6 +18,7 @@ import {
   Video,
   Volume2,
 } from 'lucide-react';
+import { DirectorPanel } from './DirectorPanel';
 import {
   CAMERA_MOTIONS,
   CAMERA_SHOTS,
@@ -36,13 +38,14 @@ import {
   DinoId,
   DinoLocation,
   DinoRuntimeCommand,
+  DirectorEpisode,
   LightingMood,
   PropKey,
   PropVisibilityMap,
   StoryScene,
 } from '../types/studio';
 
-type DockTab = 'story' | 'dinos' | 'cameras' | 'acervo' | 'props';
+type DockTab = 'director' | 'story' | 'dinos' | 'cameras' | 'acervo' | 'props';
 
 interface StudioDockProps {
   collapsed: boolean;
@@ -87,6 +90,12 @@ interface StudioDockProps {
   visibleProps: PropVisibilityMap;
   onToggleProp: (key: PropKey) => void;
   onApplyPropPreset: (preset: 'clean' | 'park' | 'party' | 'all') => void;
+  episode: DirectorEpisode;
+  activeMicroIdx: number;
+  isPlayingDirector: boolean;
+  onSelectMicroScene: (index: number) => void;
+  onTogglePlayDirector: () => void;
+  onImportEpisode: (episode: DirectorEpisode) => void;
 }
 
 const ACTIONS: Array<{ id: DinoAction; label: string }> = [
@@ -155,8 +164,14 @@ export function StudioDock({
   visibleProps,
   onToggleProp,
   onApplyPropPreset,
+  episode,
+  activeMicroIdx,
+  isPlayingDirector,
+  onSelectMicroScene,
+  onTogglePlayDirector,
+  onImportEpisode,
 }: StudioDockProps) {
-  const [tab, setTab] = useState<DockTab>('story');
+  const [tab, setTab] = useState<DockTab>('director');
 
   const selectedDino = DINO_MAP[selectedDinoId];
   const selectedState = dinoStates[selectedDinoId];
@@ -184,7 +199,21 @@ export function StudioDock({
       <div className="pointer-events-auto w-full max-w-[1040px] rounded-xl border border-[#d6be96]/35 bg-[#291c14]/96 text-[#fbf2e1] shadow-2xl">
         {/* Top Row: Tabs + Playback & Export */}
         <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#d6be96]/20 px-3 py-2">
-          <div className="flex items-center gap-1" role="tablist" aria-label="Controles do estúdio">
+          <div className="flex items-center gap-1 overflow-x-auto" role="tablist" aria-label="Controles do estúdio">
+            <button
+              type="button"
+              role="tab"
+              aria-selected={tab === 'director'}
+              onClick={() => setTab('director')}
+              className={`flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold whitespace-nowrap transition-colors ${
+                tab === 'director'
+                  ? 'bg-[#e9b644] text-[#291c14]'
+                  : 'text-[#e3cfb0] hover:bg-[#3b291d] hover:text-white'
+              }`}
+            >
+              <Clapperboard className="h-3.5 w-3.5" />
+              <span>Diretor</span>
+            </button>
             <button
               type="button"
               role="tab"
@@ -260,15 +289,27 @@ export function StudioDock({
           <div className="flex items-center gap-2">
             <button
               type="button"
-              onClick={onTogglePlayStory}
+              onClick={tab === 'director' ? onTogglePlayDirector : onTogglePlayStory}
               className={`flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold whitespace-nowrap transition-colors ${
-                isPlayingStory
+                (tab === 'director' ? isPlayingDirector : isPlayingStory)
                   ? 'bg-[#d65b4a] text-white hover:bg-[#c24d3d]'
                   : 'bg-[#4ea34b] text-white hover:bg-[#439140]'
               }`}
             >
-              {isPlayingStory ? <Pause className="h-3.5 w-3.5" /> : <Play className="h-3.5 w-3.5" />}
-              <span>{isPlayingStory ? 'Pausar História' : 'Tocar História'}</span>
+              {(tab === 'director' ? isPlayingDirector : isPlayingStory) ? (
+                <Pause className="h-3.5 w-3.5" />
+              ) : (
+                <Play className="h-3.5 w-3.5" />
+              )}
+              <span>
+                {tab === 'director'
+                  ? isPlayingDirector
+                    ? 'Pausar Episódio'
+                    : 'Tocar Episódio'
+                  : isPlayingStory
+                    ? 'Pausar História'
+                    : 'Tocar História'}
+              </span>
             </button>
 
             <button
@@ -297,6 +338,17 @@ export function StudioDock({
 
         {/* Tab Body */}
         <div className="px-3.5 py-2.5">
+          {tab === 'director' && (
+            <DirectorPanel
+              episode={episode}
+              activeIndex={activeMicroIdx}
+              isPlayingDirector={isPlayingDirector}
+              onSelectMicroScene={onSelectMicroScene}
+              onTogglePlayDirector={onTogglePlayDirector}
+              onImportEpisode={onImportEpisode}
+            />
+          )}
+
           {tab === 'story' && activeScene && (
             <div className="space-y-2">
               <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5">
